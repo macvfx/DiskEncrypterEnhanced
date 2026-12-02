@@ -99,6 +99,8 @@ DiskEncrypterEnhanced/
 ├── com.custom.diskencrypter.plist         # Example managed-preferences settings
 ├── packaging/                             # Installer package: LaunchDaemon, pre/postinstall, build script
 ├── tests/                                 # Shell tests (run: /bin/bash tests/test-enforcement-state.sh)
+├── inventory/                             # Read-only SimpleMDM checks (start with check-enforcement-status.sh)
+├── docs/                                  # Design notes (native migration options)
 ├── uninstall_launchdaemon.sh              # Removes the daemon, script and receipt
 ├── RELEASE-NOTES-2.4.11.md                # Notes for the current release
 └── Disk Encrypter Access/                 # Optional exception app and helper

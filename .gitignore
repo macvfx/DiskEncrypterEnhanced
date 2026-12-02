@@ -1,0 +1,5 @@
+# Private review notes and test records: never commit or publish
+private/
+
+.DS_Store
+__pycache__/

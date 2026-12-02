@@ -247,5 +247,22 @@ check "marker from a dead worker ignored" "$(result is_being_encrypted disk9s4)"
 clear_encrypting
 check "cleared marker" "$(result is_being_encrypted disk9s1)" "no"
 
+# 18. Inventory checks are pinned to this release: their hashes and version
+#     must match the repository's script and LaunchDaemon. Update the pins
+#     in inventory/scripts with every release.
+inv="$repo_root/inventory/scripts"
+script_sha=$(shasum -a 256 "$script" | cut -d' ' -f1)
+plist_sha=$(shasum -a 256 "$repo_root/packaging/com.custom.diskencrypter.plist" | cut -d' ' -f1)
+script_version=$(sed -nE 's/^[[:space:]]*log_info "Version: ([0-9]+(\.[0-9]+)+).*$/\1/p' "$script" | head -1)
+for f in check-installed-script-version.sh check-script-integrity.sh check-installation-health.sh; do
+    check "$f pins the current script hash" "$(grep -c "$script_sha" "$inv/$f")" "1"
+done
+check "health check pins the current LaunchDaemon hash" "$(grep -c "$plist_sha" "$inv/check-installation-health.sh")" "1"
+check "health check expects the current version" "$(grep -c "!= $script_version ]]" "$inv/check-installation-health.sh")" "2"
+check "integrity check names the current version" "$(grep -c "verified-$script_version-no-erase" "$inv/check-script-integrity.sh")" "1"
+for f in "$inv"/check-*.sh; do
+    check "$(basename "$f") parses" "$(/bin/bash -n "$f" 2>&1 && echo ok)" "ok"
+done
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
