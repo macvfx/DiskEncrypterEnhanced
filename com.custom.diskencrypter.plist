@@ -28,7 +28,7 @@
 	<string>Jamf</string>
 
 	<key>iconPath</key>
-	<string>/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/FileVaultIcon.icns</string>
+	<string>/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/External.icns</string>
 
 	<key>batteryIconPath</key>
 	<string>/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/AlertStopIcon.icns</string>

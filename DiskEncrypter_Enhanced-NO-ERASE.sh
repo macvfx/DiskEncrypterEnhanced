@@ -38,6 +38,18 @@
 #                       confirmation field; " : " in a password no longer truncates it
 #                     - swiftDialog download off by default; fallback uses a
 #                       private temp dir and checks every step
+# v2.4.8 - 12/02/2026 - exFAT/FAT/NTFS dialog: sidebar text was cut off because the
+#                       sidebar does not scroll; dialog now 700x600, and the
+#                       sidebar warns not to erase or encrypt camera cards
+#                     - All three disk dialogs share one layout: disk line,
+#                       heading, short list of choices; APFS/HFS+ dialogs sized 820x720
+#                     - Heading says "Could not make this disk read-only" when
+#                       the read-only step failed, and the cooldown never hides it
+#                     - Default icon was missing on current macOS; now an external
+#                       drive icon, an SD card symbol for ExFAT/FAT/NTFS, and a
+#                       built-in symbol whenever a configured icon file is missing
+#                     - ExFAT/FAT/NTFS dialog: Keep Read-Only is now the default
+#                       (blue) button; Eject is the secondary button
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -53,6 +65,9 @@ COOLDOWN_SECONDS=30  # Don't prompt again for a volume within 30 seconds
 
 ## Set when no console user is logged in: enforce read-only, skip dialogs
 NO_CONSOLE_USER="no"
+
+## Space-separated BSD identifiers whose read-only step failed in this run
+READONLY_FAILED=" "
 
 ## Enforcement failures are recorded here for inventory and support
 ENFORCEMENT_STATUS_FILE="$STATE_DIR/last-enforcement-failure.txt"
@@ -469,6 +484,18 @@ readSetting() {
     echo "$value"
 }
 
+# Prints the icon to use: the configured one if it is an SF Symbol or an
+# existing file, otherwise the fallback symbol.
+resolve_dialog_icon() {
+    local icon=$1 fallback=$2
+    if [[ "$icon" == SF=* ]] || [[ -f "$icon" ]]; then
+        printf '%s' "$icon"
+    else
+        log_warn "Dialog icon not found at $icon; using $fallback" >&2
+        printf '%s' "$fallback"
+    fi
+}
+
 readSettingsFile(){
     log_debug "Reading settings from $settingsPlist"
 
@@ -480,20 +507,33 @@ readSettingsFile(){
 
     ## swiftDialog Customization
     companyName=$( readSetting companyName "Jamf" )
-    iconPath=$( readSetting iconPath "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/FileVaultIcon.icns" )
+    # Apple moves icon files between macOS releases (FileVaultIcon.icns, the
+    # old default, no longer exists), and swiftDialog then shows a generic
+    # speech bubble. A missing file falls back to an SF Symbol, which
+    # swiftDialog draws itself.
+    iconPath=$( resolve_dialog_icon \
+        "$( readSetting iconPath "/System/Library/Extensions/IOStorageFamily.kext/Contents/Resources/External.icns" )" \
+        "SF=externaldrive.fill.badge.exclamationmark,colour=auto" )
+    # ExFAT/FAT/NTFS disks are often camera cards: that dialog shows an SD card.
+    iconPathNonEncryptable=$( resolve_dialog_icon \
+        "$( readSetting iconPathNonEncryptable "SF=sdcard.fill,colour=orange" )" \
+        "SF=sdcard.fill,colour=orange" )
     batteryIconPath=$( readSetting batteryIconPath "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/AlertStopIcon.icns")
 
     ## General text section
     title=$( readSetting title "Unencrypted Removable Media Device detected" )
     subTitleBattery=$( readSetting subTitleBattery "The Mac is not connected to AC Power and therefore the removable media device can't be encrypted, plug in the AC adapter and try again")
     batteryExitMainButton=$( readSetting batteryExitMainButton "Quit" )
-    subTitlePassword=$( readSetting subTitlePassword "This volume has been mounted as read-only for your protection. To write files, you must encrypt the disk. Securely store the password - if lost, the data will be inaccessible!" )
+    subTitlePassword=$( readSetting subTitlePassword "To write files to this disk, enter a password below and click **Encrypt**.\n\n- **Keep Read-Only:** close this message and keep using the disk as it is.\n- **Eject:** remove the disk safely.\n\n⚠️ **Store the password safely.** If it is lost, the data can't be recovered." )
     mainButtonLabelPassword=$( readSetting mainButtonLabelPassword "Encrypt" )
-    subTitleConversion=$( readSetting subTitleConversion "This volume has been mounted as read-only for your protection. To write files, you must encrypt the disk. This volume will be converted to APFS before encryption. Securely store the password - if lost, the data will be inaccessible!" )
+    subTitleConversion=$( readSetting subTitleConversion "To write files to this disk, enter a password below and click **Encrypt**. It is converted to APFS first, keeping its files, then encrypted. Back up important files before you start.\n\n- **Keep Read-Only:** close this message and keep using the disk as it is.\n- **Eject:** remove the disk safely.\n\n⚠️ **Store the password safely.** If it is lost, the data can't be recovered." )
     mainButtonLabelConversion=$( readSetting mainButtonLabelConversion "Encrypt" )
 
     # New v2.4 settings for non-APFS/HFS disks
-    subTitleNonEncryptable=$( readSetting subTitleNonEncryptable "This volume cannot be encrypted without erasing all data. To protect your data from accidental loss, encryption is not offered for this disk type (ExFAT/FAT/NTFS). You may keep the volume mounted as read-only (safe mode) or eject it." )
+    subTitleNonEncryptable=$( readSetting subTitleNonEncryptable "This disk type can't be encrypted without erasing everything on it, so encryption isn't offered here.\n\n- **Keep Read-Only:** close this message and keep using the disk as it is.\n- **Eject:** remove the disk safely." )
+    headingReadOnly=$( readSetting headingReadOnly "Mounted read-only to protect your data" )
+    headingReadOnlyFailed=$( readSetting headingReadOnlyFailed "Could not make this disk read-only" )
+    noteReadOnlyFailed=$( readSetting noteReadOnlyFailed "Files on this disk can still be changed, and **Keep Read-Only** can't protect it. Eject it, then reconnect it to try again." )
     secondaryButtonLabelNonEncryptable=$( readSetting secondaryButtonLabelNonEncryptable "Keep Read-Only" )
     exitButtonLabelNonEncryptable=$( readSetting exitButtonLabelNonEncryptable "Eject" )
 
@@ -658,6 +698,23 @@ readPasswordFromDialog() {
     printf '%s' "$first"
 }
 
+readonly_failed() {
+    [[ "$READONLY_FAILED" == *" $1 "* ]]
+}
+
+# Builds the main text shared by the three disk dialogs: the disk on one line,
+# a heading that says whether it really is read-only, then the explanation
+# and choices from settings. swiftDialog renders this as Markdown.
+build_disk_message() {
+    local volumeName=$1 volumeID=$2 format=$3 body=$4 status
+    if readonly_failed "$volumeID"; then
+        status="### ⚠️ $headingReadOnlyFailed\n\n$noteReadOnlyFailed"
+    else
+        status="### $headingReadOnly"
+    fi
+    printf '%s' "**\"$volumeName\"**  ·  $format  ·  $volumeID\n\n$status\n\n$body"
+}
+
 runDialogAsUser() {
     # Run swiftDialog in the logged-in user's GUI session
     # This is critical when running as root via LaunchDaemon
@@ -761,14 +818,14 @@ processAPFSDisk() {
         log_verbose "Displaying options dialog to user for volume: $volumeName ($VolumeID)"
 
         # Construct custom message including volume name
-        customMessage="Unencrypted volume detected: \"$volumeName\" ($VolumeID)\n\n$subTitlePassword"
+        customMessage=$(build_disk_message "$volumeName" "$VolumeID" "APFS" "$subTitlePassword")
 
         if [[ "$DRY_RUN" == "yes" ]]; then
             log_operation "swiftDialog" "password prompt"
             Password="DRY_RUN_PASSWORD"
             dialogExitCode=0
         else
-            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelPassword" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --json)
+            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelPassword" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --width 820 --height 720 --json)
             dialogExitCode=$?
             Password=$(readPasswordFromDialog "$dialog")
         fi
@@ -928,14 +985,14 @@ processHFSDisk() {
         log_verbose "Displaying conversion options to user for volume: $volumeName ($VolumeID)"
 
         # Construct custom message including volume name
-        customMessage="Unencrypted HFS+ volume detected: \"$volumeName\" ($VolumeID)\n\n$subTitleConversion"
+        customMessage=$(build_disk_message "$volumeName" "$VolumeID" "Mac OS Extended (HFS+)" "$subTitleConversion")
 
         if [[ "$DRY_RUN" == "yes" ]]; then
             log_operation "swiftDialog" "conversion prompt"
             Password="DRY_RUN_PASSWORD"
             dialogExitCode=0
         else
-            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelConversion" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --json)
+            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelConversion" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --width 820 --height 720 --json)
             dialogExitCode=$?
             Password=$(readPasswordFromDialog "$dialog")
         fi
@@ -1098,29 +1155,33 @@ processNonEncryptableDisk() {
 
         # Get the file system type for display
         fsType=$(diskutil info "$VolumeID" 2>/dev/null | grep "Type (Bundle):" | sed 's/.*Type (Bundle):[[:space:]]*//')
-        if [[ -z "$fsType" ]]; then
-            fsType="Unknown"
-        fi
+        case "$fsType" in
+            exfat) fsDisplay="ExFAT" ;;
+            msdos) fsDisplay="FAT" ;;
+            ntfs)  fsDisplay="NTFS" ;;
+            "")    fsDisplay="Unknown format" ;;
+            *)     fsDisplay="$fsType" ;;
+        esac
 
-        # Construct concise main message
-        customMessage="Non-encryptable volume detected: **\"$volumeName\"** ($VolumeID)  \nFile System: **$fsType**\n\n$subTitleNonEncryptable"
+        customMessage=$(build_disk_message "$volumeName" "$VolumeID" "$fsDisplay" "$subTitleNonEncryptable")
 
-        # Construct detailed infobox with encryption instructions
-        infoboxMessage="### To Encrypt\n\n**Step 1:** Back up all data to a secure location\n**Step 2:** Open Disk Utility and erase the drive. Format as **APFS (Encrypted)**\n\n⚠️ **Warning:** Only proceed if you have backed up all data!"
+        # The sidebar does not scroll, so this text and the dialog size below
+        # must fit together. Check it on screen after any change.
+        infoboxMessage="### Camera cards\n\n⚠️ **Do not erase or encrypt camera cards.** Keep them read-only.\n\n### External drives\n\nTo encrypt an external drive only:\n\n**1.** Back up all data.  \n**2.** Erase in Disk Utility as **APFS (Encrypted)**.\n\nErasing deletes everything on the disk."
 
         if [[ "$DRY_RUN" == "yes" ]]; then
             log_operation "swiftDialog" "informational prompt (read-only/eject only)"
-            dialogExitCode=2
+            dialogExitCode=0
         else
             runDialogAsUser \
                 --title "$title" \
                 --message "$customMessage" \
-                --button1text "$exitButtonLabelNonEncryptable" \
-                --button2text "$secondaryButtonLabelNonEncryptable" \
-                --icon "$iconPath" \
+                --button1text "$secondaryButtonLabelNonEncryptable" \
+                --button2text "$exitButtonLabelNonEncryptable" \
+                --icon "$iconPathNonEncryptable" \
                 --infobox "$infoboxMessage" \
-                --width 650 \
-                --height 500
+                --width 700 \
+                --height 660
             dialogExitCode=$?
         fi
     else
@@ -1128,9 +1189,11 @@ processNonEncryptableDisk() {
         exit 1
     fi
 
+    # Keep Read-Only is button 1, the default (blue, and what Return chooses):
+    # read-only is what people need to use a camera card. Eject is button 2.
     case $dialogExitCode in
-        0)
-        # Button 1: Eject
+        2)
+        # Button 2: Eject
         log_info "$loggedInUser chose to eject $DiskID ($volumeName)"
         log_operation "diskutil unmountDisk" "$DiskID"
         [[ "$DRY_RUN" != "yes" ]] && diskutil unmountDisk "$DiskID" 2>/dev/null
@@ -1140,8 +1203,8 @@ processNonEncryptableDisk() {
 
         return 3
         ;;
-        2)
-        # Button 2: Keep Read-Only
+        0)
+        # Button 1: Keep Read-Only
         log_info "$loggedInUser chose to keep $DiskID ($volumeName) mounted as read-only"
         # Volume is already mounted read-only from discovery phase
 
@@ -1242,7 +1305,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.7 (Hardened enforcement)"
+    log_info "Version: 2.4.8 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
@@ -1413,10 +1476,13 @@ main() {
 
                             # Protect first. A failure is recorded by mountReadOnly and the volume is
                             # still queued so the user can eject or encrypt it.
-                            mountReadOnly "$VolumeID" "$volumeName"
+                            if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                                READONLY_FAILED+="$VolumeID "
+                            fi
 
-                            # The cooldown only suppresses a repeat dialog; it never skips protection.
-                            if is_recently_processed "$VolumeID"; then
+                            # The cooldown only suppresses a repeat dialog; it never skips protection,
+                            # and a disk that could not be made read-only always gets its dialog.
+                            if ! readonly_failed "$VolumeID" && is_recently_processed "$VolumeID"; then
                                 continue
                             fi
 
@@ -1478,10 +1544,13 @@ main() {
 
                 # Protect first. A failure is recorded by mountReadOnly and the volume is
                 # still queued so the user can eject or encrypt it.
-                mountReadOnly "$VolumeID" "$volumeName"
+                if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                    READONLY_FAILED+="$VolumeID "
+                fi
 
-                # The cooldown only suppresses a repeat dialog; it never skips protection.
-                if is_recently_processed "$VolumeID"; then
+                # The cooldown only suppresses a repeat dialog; it never skips protection,
+                # and a disk that could not be made read-only always gets its dialog.
+                if ! readonly_failed "$VolumeID" && is_recently_processed "$VolumeID"; then
                     continue
                 fi
 
@@ -1531,10 +1600,13 @@ main() {
 
                 # Protect first. A failure is recorded by mountReadOnly and the volume is
                 # still queued so the user can eject or encrypt it.
-                mountReadOnly "$VolumeID" "$volumeName"
+                if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                    READONLY_FAILED+="$VolumeID "
+                fi
 
-                # The cooldown only suppresses a repeat dialog; it never skips protection.
-                if is_recently_processed "$VolumeID"; then
+                # The cooldown only suppresses a repeat dialog; it never skips protection,
+                # and a disk that could not be made read-only always gets its dialog.
+                if ! readonly_failed "$VolumeID" && is_recently_processed "$VolumeID"; then
                     continue
                 fi
 

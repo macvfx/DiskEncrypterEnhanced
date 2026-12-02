@@ -1,8 +1,16 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.7 (draft, not released)
+- **Version:** 2.4.8 (test build, not released)
 - **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.8
+- **FIXED:** The sidebar text in the exFAT/FAT/NTFS dialog was cut off mid-warning, because the sidebar does not scroll. The dialog is now 700×600 and the text is shorter.
+- **CHANGED:** The same sidebar now says not to erase or encrypt camera cards, and to keep them read-only. The encryption steps are marked as for external drives only.
+- **CHANGED:** All three disk dialogs (APFS, HFS+ and ExFAT/FAT/NTFS) share one layout: the disk on one line, a heading, then a short list explaining each button. The APFS and HFS+ dialogs open at 820×720 so their text no longer scrolls above the password fields. The default `subTitlePassword`, `subTitleConversion` and `subTitleNonEncryptable` texts changed; Macs that set them in managed preferences keep their own text.
+- **ADDED:** If a disk could not be made read-only, its dialog says so ("Could not make this disk read-only") instead of claiming it is protected, and the dialog is never hidden by the cooldown. New settings: `headingReadOnly`, `headingReadOnlyFailed`, `noteReadOnlyFailed`.
+- **FIXED:** The default dialog icon (`FileVaultIcon.icns`) no longer exists on current macOS, so swiftDialog showed a generic speech bubble. The default is now Apple's external drive icon, and the ExFAT/FAT/NTFS dialog shows an SD card symbol (new setting `iconPathNonEncryptable`). If a configured icon file is missing, a built-in disk symbol is used instead. Managed preferences that still name `FileVaultIcon.icns` get the fallback.
+- **CHANGED:** In the ExFAT/FAT/NTFS (camera card) dialog, **Keep Read-Only** is now the default blue button, so Return keeps the card read-only. **Eject** is the secondary button. The `secondaryButtonLabelNonEncryptable` and `exitButtonLabelNonEncryptable` settings still set the Keep Read-Only and Eject labels.
 
 ## What's New in 2.4.7
 - **SECURITY:** Hardened how enforcement keeps its own state and handles helper files. Upgrading from 2.4.6 is recommended.
@@ -340,7 +348,11 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 
 ## Version History
 
-### v2.4.7 - December 2, 2026 (draft)
+### v2.4.8 - December 2, 2026 (test build)
+- **FIXED:** exFAT/FAT/NTFS dialog sidebar text no longer cut off; it now warns not to erase or encrypt camera cards.
+- **CHANGED:** Clearer layout for all disk dialogs, an honest heading when read-only fails, and disk icons that exist on current macOS.
+
+### v2.4.7 - December 2, 2026 (test build)
 - **SECURITY:** Hardened enforcement state handling and the optional swiftDialog download.
 - **FIXED:** Read-only protection is applied before the dialog cooldown, verified after mounting, and applied with no one logged in.
 - **FIXED:** Passwords containing " : " were shortened before encryption; passwords now come from JSON output with a confirmation field.
