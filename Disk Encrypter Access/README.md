@@ -22,7 +22,7 @@ The existing DiskEncrypter scripts consult the protected state and skip enforcem
 
 Disk Encrypter Access has its own release track inside the DiskEncrypter Enhanced repository. App tags use `access-v<version>` so they remain distinct from DiskEncrypter installer tags.
 
-The current app release is `access-v0.1.0` (build 8). Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
+The current app release is `access-v0.1.1` (build 9). It adds cards in built-in SD card slots; see `RELEASE-NOTES-0.1.1.md`. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
 
 ## Build and test
 

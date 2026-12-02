@@ -83,7 +83,7 @@ struct ContentView: View {
     }
 
     private var volumeSection: some View {
-        GroupBox("Unencrypted external volumes") {
+        GroupBox("Unencrypted external and removable volumes") {
             VStack(spacing: 10) {
                 HStack {
                     Text(model.volumeSummary)
@@ -105,7 +105,7 @@ struct ContentView: View {
                     ContentUnavailableView(
                         "No eligible volumes",
                         systemImage: "externaldrive",
-                        description: Text("Connect and mount an unencrypted external disk, then refresh.")
+                        description: Text("Connect an unencrypted external disk or insert a card, then refresh.")
                     )
                     .frame(minHeight: 120)
                 } else {

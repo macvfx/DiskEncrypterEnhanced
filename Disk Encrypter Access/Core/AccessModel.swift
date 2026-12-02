@@ -41,14 +41,14 @@ final class AccessModel: ObservableObject {
 
     var volumeSummary: String {
         switch volumes.count {
-        case 0: "No mounted unencrypted external volumes found."
-        case 1: "1 mounted unencrypted external volume found."
-        default: "\(volumes.count) mounted unencrypted external volumes found."
+        case 0: "No mounted unencrypted external or removable volumes found."
+        case 1: "1 mounted unencrypted external or removable volume found."
+        default: "\(volumes.count) mounted unencrypted external or removable volumes found."
         }
     }
 
     var validationMessage: String? {
-        if selectedVolume == nil { return "Select one external volume." }
+        if selectedVolume == nil { return "Select one volume." }
         if selectedVolume?.volumeUUID == nil { return "This volume has no stable UUID and cannot be safely excepted." }
         let cleanedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
         if cleanedNote.isEmpty { return "A reason is required for the audit record." }

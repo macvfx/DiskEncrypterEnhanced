@@ -219,7 +219,7 @@ struct HelpView: View {
                 HelpSection(title: "Before you begin") {
                     HelpStep(number: 1, text: "Install the signed app in /Applications.")
                     HelpStep(number: 2, text: "Register and approve the privileged helper when prompted.")
-                    HelpStep(number: 3, text: "Connect an unencrypted external disk with a stable Volume UUID.")
+                    HelpStep(number: 3, text: "Connect an unencrypted external disk, or insert a card in the built-in SD card slot. It needs a stable Volume UUID.")
                 }
 
                 HelpSection(title: "Start a timed exception") {

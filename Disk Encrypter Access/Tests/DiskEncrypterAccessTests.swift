@@ -53,6 +53,54 @@ final class DiskEncrypterAccessTests: XCTestCase {
         XCTAssertTrue(volume.isEligible)
     }
 
+    func testAcceptsCardInBuiltInSDSlot() throws {
+        // A built-in SD card slot is internal to diskutil, but the card is
+        // removable media. 0.1.0 rejected it, so it never appeared.
+        let info: [String: Any] = [
+            "Internal": true,
+            "RemovableMedia": true,
+            "Ejectable": true,
+            "RemovableMediaOrExternalDevice": true,
+            "WholeDisk": false,
+            "BusProtocol": "Secure Digital",
+            "MountPoint": "/Volumes/Example_Card",
+            "VolumeName": "Example Card",
+            "VolumeUUID": "22222222-3333-4444-5555-666666666666",
+            "FilesystemName": "ExFAT",
+            "ParentWholeDisk": "disk6",
+            "Writable": false,
+        ]
+        let volume = try XCTUnwrap(DiskutilVolumeDiscovery.parseVolumeInfo(info, identifier: "disk6s1"))
+        XCTAssertEqual(volume.name, "Example Card")
+        XCTAssertTrue(volume.isEligible)
+    }
+
+    func testRejectsTheMacsOwnDrive() {
+        let info: [String: Any] = [
+            "Internal": true,
+            "RemovableMedia": false,
+            "Ejectable": false,
+            "RemovableMediaOrExternalDevice": false,
+            "WholeDisk": false,
+            "BusProtocol": "Apple Fabric",
+            "MountPoint": "/Volumes/Example_Data",
+            "VolumeName": "Example Data",
+            "VolumeUUID": "33333333-4444-5555-6666-777777777777",
+            "FilesystemName": "APFS",
+            "Writable": true,
+        ]
+        XCTAssertNil(DiskutilVolumeDiscovery.parseVolumeInfo(info, identifier: "disk3s5"))
+    }
+
+    func testRemovableRuleWithoutTheCombinedKey() {
+        // Older diskutil output lacks RemovableMediaOrExternalDevice
+        XCTAssertTrue(DiskutilVolumeDiscovery.isRemovableOrExternal(["Internal": false]))
+        XCTAssertTrue(DiskutilVolumeDiscovery.isRemovableOrExternal(["Internal": true, "RemovableMedia": true]))
+        XCTAssertFalse(DiskutilVolumeDiscovery.isRemovableOrExternal(["Internal": true, "RemovableMedia": false]))
+        // The combined key wins when present
+        XCTAssertFalse(DiskutilVolumeDiscovery.isRemovableOrExternal(["Internal": false, "RemovableMediaOrExternalDevice": false]))
+    }
+
     func testRejectsEncryptedAndDiskImageVolumes() {
         let base: [String: Any] = [
             "Internal": false,

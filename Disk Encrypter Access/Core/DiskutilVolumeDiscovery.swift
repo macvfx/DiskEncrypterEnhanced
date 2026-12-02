@@ -55,7 +55,9 @@ struct DiskutilVolumeDiscovery: Sendable {
     }
 
     func mountedUnencryptedExternalVolumesSync() throws -> [ExternalVolume] {
-            let listing = try runner.run("/usr/sbin/diskutil", arguments: ["list", "-plist", "external"])
+            // All disks, not only "external": a card in a built-in SD card slot is
+            // internal to diskutil. parseVolumeInfo decides what is eligible.
+            let listing = try runner.run("/usr/sbin/diskutil", arguments: ["list", "-plist"])
             guard listing.status == 0 else {
                 throw VolumeDiscoveryError.commandFailed(Self.message(from: listing.stderr))
             }
@@ -83,7 +85,7 @@ struct DiskutilVolumeDiscovery: Sendable {
     }
 
     static func parseVolumeInfo(_ info: [String: Any], identifier: String) -> ExternalVolume? {
-        guard bool(info["Internal"]) == false,
+        guard isRemovableOrExternal(info),
               bool(info["WholeDisk"]) == false,
               (info["BusProtocol"] as? String) != "Disk Image",
               let mountPoint = info["MountPoint"] as? String,
@@ -111,6 +113,16 @@ struct DiskutilVolumeDiscovery: Sendable {
             size: size,
             isReadOnly: !writable
         )
+    }
+
+    /// External disks and removable media, such as a card in a built-in SD card
+    /// slot, which diskutil reports as internal. The Mac's own drive is neither.
+    /// The helper uses the same rule, so the app never offers a volume the
+    /// helper would refuse.
+    static func isRemovableOrExternal(_ info: [String: Any]) -> Bool {
+        if let value = bool(info["RemovableMediaOrExternalDevice"]) { return value }
+        // Older diskutil output without that key
+        return bool(info["Internal"]) == false || bool(info["RemovableMedia"]) == true
     }
 
     private static func isEncrypted(_ info: [String: Any]) -> Bool {
