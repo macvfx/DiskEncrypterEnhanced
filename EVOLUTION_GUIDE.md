@@ -5,6 +5,8 @@
 **Date:** December 15, 2025
 **Author:** MacVFX
 
+> **Historical document.** This guide describes versions up to 2.4.5. Some code excerpts below show approaches that were replaced in 2.4.11 for security reasons, including the `/var/tmp` cooldown file, the `/tmp` swiftDialog download and reading the password by splitting dialog text. Don't copy them. For current behaviour see `README.md` and `RELEASE-NOTES-2.4.11.md`.
+
 ---
 
 ## Table of Contents
@@ -1966,7 +1968,7 @@ tail -f /var/log/diskencrypter.log
 | **macOS Version** | 10.13+ | 15+ (Sequoia), 26+ |
 | **Architecture** | Intel | Intel & Apple Silicon |
 | **Permissions** | Full Disk Access | Full Disk Access |
-| **Dependencies** | swiftDialog (optional) | swiftDialog (auto-installed) |
+| **Dependencies** | swiftDialog (optional) | swiftDialog (auto-installed up to 2.4.6; deployed by MDM from 2.4.11) |
 
 ### Backward Compatibility
 
