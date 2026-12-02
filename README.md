@@ -1,8 +1,25 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.8 (test build, not released)
+- **Version:** 2.4.9 (test build, not released)
 - **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.9
+- **SECURITY:** The encryption password is passed to `diskutil` on standard input (`-stdinpassphrase`) instead of as a command argument, so it never appears in the list of running processes.
+- **CHANGED:** The default password minimum is now 8 characters, up from 4. Set `passwordRegex` and `passwordRegexErrorMessage` in managed preferences to choose another rule.
+- **ADDED:** A password hint that contains the password is not saved, because anyone holding the disk can read the hint. The user is told, and encryption continues without a hint. New setting: `hintContainsPasswordMessage`.
+- **FIXED:** Encrypting and setting the hint unmounted every volume on the physical disk, not just the one being encrypted. They now unmount only that volume.
+- **FIXED:** Warnings and errors appeared only in `diskencrypter_error.log`, so the main log could look as if a disk was skipped for no reason. They now appear in both logs.
+- **FIXED:** The log said `source: plist` for the dry-run and log-level settings even when there was no settings file.
+- **FIXED:** If a disk could not be made read-only, it was left writable after a single try, usually because macOS was still busy with it just after it mounted. The script now retries for about 30 seconds and logs which program is holding the disk. If that fails it tries to eject the disk, and if the read-only mount itself fails it leaves the disk unmounted. Either way the user is told to plug it back in.
+- **ADDED:** `forceUnmountOnFailure` (default `no`). When `yes`, a disk that stays busy is force-unmounted and then mounted read-only. It is off by default because a forced unmount can cut off a file being written, which could damage a camera card.
+- **CHANGED:** Choosing **Keep Read-Only** on a disk that could not be made read-only now tries again. New settings: `disconnectedMessage`, `stillWritableMessage`.
+- **CHANGED:** "No supported unencrypted partitions found" no longer appears as a warning on every run; it is a verbose-level message.
+- **FIXED:** While a dialog waited for an answer, the whole script waited too, so a disk connected in the meantime was never made read-only. Protection now never waits for a dialog: each run makes disks read-only, adds a dialog for each to a root-only queue (`/var/db/DiskEncrypter/pending-dialogs.txt`), and finishes. A separate dialog process (the script run with `--dialogs`) shows queued dialogs one at a time, and skips any disk that has since been removed, encrypted or given a Disk Encrypter Access exception.
+- **FIXED:** Dialogs could open behind other windows and go unnoticed, because swiftDialog has no Dock icon. They now open centred and stay above other windows.
+- **ADDED:** `dialogTimeoutSeconds` (default `900`, 15 minutes; `0` means never). An unanswered dialog closes and counts as **Keep Read-Only**.
+- **CHANGED:** The LaunchDaemon now sets `AbandonProcessGroup`, so the dialog process outlives the run that started it, and `StartInterval` 900, a protection pass every 15 minutes in case a mount event is ever missed. That pass also shows dialogs that were waiting for someone to log in.
+- **CHANGED:** Routine "already encrypted, skipping" and "mounted read-only, skipping" lines are verbose-level, so the 15-minute pass keeps the log short.
 
 ## What's New in 2.4.8
 - **FIXED:** The sidebar text in the exFAT/FAT/NTFS dialog was cut off mid-warning, because the sidebar does not scroll. The dialog is now 700×600 and the text is shorter.
@@ -347,6 +364,13 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 - swiftDialog, deployed by your MDM (automatic download is off by default)
 
 ## Version History
+
+### v2.4.9 - December 2, 2026 (test build)
+- **SECURITY:** Password passed to `diskutil` on standard input, never as an argument.
+- **CHANGED:** Default password minimum 8 characters; hints containing the password are not saved.
+- **FIXED:** Per-volume unmount when encrypting; warnings in the main log; misleading "source: plist" log line.
+- **FIXED:** Read-only step fails closed: retries a busy disk, then ejects or leaves it unmounted. Optional `forceUnmountOnFailure`, off by default.
+- **FIXED:** Protection no longer waits for an open dialog; dialogs are queued and shown by a separate process, on top, with a 15-minute timeout. A 15-minute safety-net pass was added.
 
 ### v2.4.8 - December 2, 2026 (test build)
 - **FIXED:** exFAT/FAT/NTFS dialog sidebar text no longer cut off; it now warns not to erase or encrypt camera cards.

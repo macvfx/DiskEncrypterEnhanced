@@ -14,7 +14,10 @@ trap '/bin/rm -rf "$work"' EXIT
 extract() { sed -n "/^$1() {/,/^}/p" "$script"; }
 for fn in prepare_state_dir valid_tracking_entry tracking_file_is_trusted \
           is_recently_processed mark_as_processed dialog_text_value \
-          readonly_failed build_disk_message; do
+          readonly_failed build_disk_message hint_contains_password \
+          unmount_volume_with_retries mountReadOnly \
+          acquire_lock_dir release_lock with_pending_lock valid_pending_entry \
+          pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count; do
     eval "$(extract "$fn")"
 done
 
@@ -109,6 +112,103 @@ check "failed volume gets failure heading" "$([[ $msg == *"Could not make read-o
 msg=$(build_disk_message "Card" "disk9s2" "ExFAT" "BODY")
 check "protected volume gets read-only heading" "$([[ $msg == *"### Mounted read-only"* && $msg != *"Could not"* ]] && echo yes || echo no)" "yes"
 check "volume name with % kept literally" "$([[ $(build_disk_message "50%s" "disk9s2" "ExFAT" "B") == *'"50%s"'* ]] && echo yes || echo no)" "yes"
+
+# 8. A hint that contains the password is refused (fictional values).
+check "hint containing password refused" "$(result hint_contains_password "my code is Tango 42!" "tango 42")" "yes"
+check "unrelated hint accepted" "$(result hint_contains_password "first pet + year" "tango 42")" "no"
+check "empty hint accepted" "$(result hint_contains_password "" "tango 42")" "no"
+check "regex characters in password matched literally" "$(result hint_contains_password "abc" "a*")" "no"
+
+# 9. Settings source: no settings file means no "plist" source.
+settings_block() { sed -n "/^if \[\[ -n \"\$$1\" \]\]; then/,/^fi$/p" "$script"; }
+run_settings() {
+    # Read by the evaluated settings blocks:
+    # shellcheck disable=SC2034
+    settingsPlist=$1
+    # shellcheck disable=SC2034
+    DRY_RUN_CLI=""
+    # shellcheck disable=SC2034
+    LOG_LEVEL_CLI=""
+    eval "$(settings_block DRY_RUN_CLI)"; eval "$(settings_block LOG_LEVEL_CLI)"
+    echo "$DRY_RUN|$DRY_RUN_RAW|$LOG_LEVEL|$LOG_LEVEL_RAW"
+}
+check "missing settings file: defaults, no raw values" "$(run_settings "$work/none.plist")" "no||1|"
+/usr/bin/plutil -create xml1 "$work/s.plist"
+/usr/bin/plutil -insert dryRun -string yes "$work/s.plist"
+/usr/bin/plutil -insert logLevel -string 2 "$work/s.plist"
+check "settings file values used" "$(run_settings "$work/s.plist")" "yes|yes|2|2"
+/usr/bin/plutil -replace logLevel -string 9 "$work/s.plist"
+check "invalid log level ignored" "$(run_settings "$work/s.plist" | cut -d'|' -f3,4)" "1|"
+
+# 10. The password is never passed to diskutil as an argument.
+check "no -passphrase arguments in the script" "$(grep -c -- '-passphrase "' "$script")" "0"
+check "stdin passphrase used for all four calls" "$(grep -cE 'printf .%s. "\$Password" \| diskutil apfs (encrypt|unlock)Volume .*-stdinpassphrase' "$script")" "4"
+
+# 11. Read-only step fails closed. A stand-in diskutil simulates each outcome;
+#     no real disk is touched.
+calls="$work/diskutil-calls"
+diskutil() {
+    if [[ "$1 $2" == "unmount force" ]]; then echo force >> "$calls"; [[ $FAKE_FORCE == ok ]]; return; fi
+    case "$1" in
+        unmount) echo unmount >> "$calls"
+                 (( $(grep -c '^unmount$' "$calls") > FAKE_BUSY )) || { echo "dissented by PID 1 (test)"; return 1; } ;;
+        eject)   echo eject >> "$calls"; [[ $FAKE_EJECT == ok ]] ;;
+        mount)   echo mount >> "$calls"; [[ $FAKE_MOUNT == ok ]] ;;
+        info)    printf '<?xml version="1.0"?><plist version="1.0"><dict><key>WritableVolume</key><%s/></dict></plist>' "$FAKE_WRITABLE" ;;
+    esac
+}
+log_operation() { :; }; record_enforcement_failure() { :; }
+# shellcheck disable=SC2034
+DRY_RUN="no"
+# shellcheck disable=SC2034
+READONLY_RETRY_ATTEMPTS=10
+# shellcheck disable=SC2034
+READONLY_RETRY_DELAY=0
+ro() {   # busy-count eject mount writable force
+    : > "$calls"; FAKE_BUSY=$1; FAKE_EJECT=$2; FAKE_MOUNT=$3; FAKE_WRITABLE=$4
+    # shellcheck disable=SC2034
+    forceUnmountOnFailure=$5; FAKE_FORCE=ok
+    mountReadOnly disk9s1 Card >/dev/null 2>&1; echo $?
+}
+check "busy 3 times, then read-only: verified" "$(ro 3 fail ok false no)" "0"
+check "busy until the end, eject refused, no force: still writable" "$(ro 99 fail ok false no)" "1"
+check "  ...and force was not used" "$(grep -c '^force$' "$calls")" "0"
+check "  ...after 10 unmount attempts" "$(grep -c '^unmount$' "$calls")" "10"
+check "busy until the end, eject works: taken offline" "$(ro 99 ok ok false no)" "2"
+check "busy until the end, force allowed: forced, then read-only" "$(ro 99 fail ok false yes)" "0"
+check "read-only mount fails: left unmounted" "$(ro 0 fail fail false no)" "2"
+check "mounts writable anyway: unmounted again" "$(ro 0 fail ok true no)" "2"
+
+# 12. Pending-dialog queue: protection adds, the dialog worker takes in order.
+rm -rf "$STATE_DIR"
+PENDING_FILE="$STATE_DIR/pending-dialogs.txt"
+# shellcheck disable=SC2034
+PENDING_LOCK="$STATE_DIR/.pending.lock"
+pending_add APFS disk9 disk9s1 no "USB|Stick" >/dev/null
+pending_add NonEncryptable disk8 disk8s1 yes "Card"$'\n'"Two" >/dev/null
+pending_add APFS disk9 disk9s1 yes "USB|Stick" >/dev/null   # same volume again: replaces
+check "queue holds one entry per volume" "$(pending_count)" "2"
+check "queue file is mode 600" "$(stat -f %Lp "$PENDING_FILE")" "600"
+first=$(pending_pop)
+check "oldest volume comes out first, newline stripped" "$first" "NonEncryptable|disk8|disk8s1||yes|CardTwo"
+second=$(pending_pop)
+check "re-queued volume keeps newest state and | in its name" "$second" "APFS|disk9|disk9s1|$uuid1|yes|USB|Stick"
+check "empty queue reports nothing" "$(pending_pop >/dev/null 2>&1 && echo got || echo empty)" "empty"
+printf 'garbage\nAPFS|disk1|disk1s1||no|$(touch %s)\n' "$marker" >> "$PENDING_FILE"
+check "malformed lines skipped, odd names kept as text" "$(pending_pop)" "APFS|disk1|disk1s1||no|\$(touch $marker)"
+check "nothing in a queued name was executed" "$([[ -e $marker ]] && echo ran || echo not-run)" "not-run"
+
+# 13. Locks: a dead owner's lock is taken over; a live owner's is not.
+lock="$work/test.lock"
+mkdir "$lock"; echo 999999 > "$lock/pid"
+check "stale lock (dead owner) taken over" "$(result acquire_lock_dir "$lock" 0)" "yes"
+rm -rf "$lock"; mkdir "$lock"; sleep 30 & live=$!; echo "$live" > "$lock/pid"
+check "live owner's lock respected" "$(result acquire_lock_dir "$lock" 0)" "no"
+# shellcheck disable=SC2034
+HELD_LOCKS=("$lock")
+release_lock
+check "release_lock leaves another process's lock alone" "$([[ -d $lock ]] && echo kept || echo removed)" "kept"
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

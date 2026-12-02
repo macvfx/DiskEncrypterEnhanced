@@ -50,16 +50,47 @@
 #                       built-in symbol whenever a configured icon file is missing
 #                     - ExFAT/FAT/NTFS dialog: Keep Read-Only is now the default
 #                       (blue) button; Eject is the secondary button
+# v2.4.9 - 12/02/2026 - Password goes to diskutil on standard input
+#                       (-stdinpassphrase), never in a command argument
+#                     - Default password minimum raised from 4 to 8 characters
+#                     - A hint that contains the password is not saved
+#                     - Encrypt and hint steps unmount only the volume, not the disk
+#                     - Warnings and errors also go to the main log
+#                     - Log no longer reports "source: plist" when there is no
+#                       settings file
+#                     - Read-only step fails closed: retries a busy volume for about
+#                       30 seconds, then tries eject; leaves it unmounted if the
+#                       read-only mount fails. forceUnmountOnFailure (default no)
+#                       allows a forced unmount as the last step
+#                     - Keep Read-Only on a disk that failed tries again
+#                     - "No supported unencrypted partitions" is now verbose-only
+#                     - Protection never waits for a dialog: the protection pass
+#                       queues dialogs in a root-only file and a separate dialog
+#                       worker (--dialogs) shows them one at a time
+#                     - Dialogs open on top and centred, and close after
+#                       dialogTimeoutSeconds (default 900) as Keep Read-Only
+#                     - LaunchDaemon: AbandonProcessGroup, and StartInterval 900 as
+#                       a safety-net protection pass
+#                     - Routine "skipping" lines are verbose-only
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
 
-## Lock file to prevent concurrent runs
+## Lock for the protection pass (discover and make read-only)
 LOCK_FILE="/var/run/diskencrypter.lock"
+## Lock for the dialog worker, which asks users what to do one disk at a time.
+## Protection never waits for a dialog: dialogs run in this separate process.
+DIALOG_LOCK_FILE="/var/run/diskencrypter-dialogs.lock"
+HELD_LOCKS=()
+
+## This script's own path, used to start the dialog worker
+SCRIPT_PATH="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 
 ## Processed volumes tracking (avoids showing the same dialog twice within the cooldown)
 STATE_DIR="/var/db/DiskEncrypter"
 PROCESSED_VOLUMES_FILE="$STATE_DIR/processed-volumes.txt"
+PENDING_FILE="$STATE_DIR/pending-dialogs.txt"
+PENDING_LOCK="$STATE_DIR/.pending.lock"
 LEGACY_PROCESSED_FILES=("/var/tmp/diskencrypter_processed.txt" "/var/tmp/diskencrypter_processed.txt.tmp")
 COOLDOWN_SECONDS=30  # Don't prompt again for a volume within 30 seconds
 
@@ -69,6 +100,14 @@ NO_CONSOLE_USER="no"
 ## Space-separated BSD identifiers whose read-only step failed in this run
 READONLY_FAILED=" "
 
+## Names of volumes taken offline (ejected or left unmounted) in this run
+DISCONNECTED_VOLUMES=()
+
+## A volume is often busy for a few seconds after it mounts (Spotlight, for
+## example). Unmounting is retried for up to about 30 seconds.
+READONLY_RETRY_ATTEMPTS=10
+READONLY_RETRY_DELAY=3
+
 ## Enforcement failures are recorded here for inventory and support
 ENFORCEMENT_STATUS_FILE="$STATE_DIR/last-enforcement-failure.txt"
 
@@ -76,36 +115,42 @@ ENFORCEMENT_STATUS_FILE="$STATE_DIR/last-enforcement-failure.txt"
 ########## LOCK FILE FUNCTIONS ############
 ###########################################
 
-acquire_lock() {
-    # Try to acquire lock - simpler approach using mkdir atomic operation
-    local max_wait=3
-    local waited=0
-
-    # Try to create lock directory atomically
-    while ! mkdir "$LOCK_FILE" 2>/dev/null; do
-        if [[ $waited -ge $max_wait ]]; then
-            # Check if lock is stale (older than 2 minutes)
-            if [[ -d "$LOCK_FILE" ]]; then
-                local lock_age=$(($(date +%s) - $(stat -f %m "$LOCK_FILE" 2>/dev/null || echo 0)))
-                if [[ $lock_age -gt 120 ]]; then
-                    # Stale lock, remove it
-                    rm -rf "$LOCK_FILE" 2>/dev/null
-                    continue
-                fi
-            fi
-            return 1
+# Takes a lock directory, waiting up to max_wait seconds. A lock whose owner
+# is no longer running is stale and is removed. Age alone is not used: a
+# protection pass can take minutes when disks are busy, and a dialog can stay
+# open until it times out.
+acquire_lock_dir() {
+    local lock=$1 max_wait=$2 waited=0 owner
+    while ! mkdir "$lock" 2>/dev/null; do
+        owner=$(cat "$lock/pid" 2>/dev/null)
+        if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+            (( waited >= max_wait )) && return 1
+            sleep 1
+            waited=$((waited + 1))
+        elif [[ -z "$owner" ]] && (( waited < 2 )); then
+            # Just created by another process that has not written its pid yet
+            sleep 1
+            waited=$((waited + 1))
+        else
+            rm -rf "$lock" 2>/dev/null
         fi
-        sleep 1
-        waited=$((waited + 1))
     done
-
-    # Write PID to lock file
-    echo $$ > "$LOCK_FILE/pid"
+    echo $$ > "$lock/pid"
+    HELD_LOCKS+=("$lock")
     return 0
 }
 
+acquire_lock() {
+    acquire_lock_dir "$LOCK_FILE" 3
+}
+
+# Releases only the locks this process took.
 release_lock() {
-    rm -rf "$LOCK_FILE" 2>/dev/null
+    local lock
+    for lock in "${HELD_LOCKS[@]}"; do
+        [[ "$(cat "$lock/pid" 2>/dev/null)" == "$$" ]] && rm -rf "$lock" 2>/dev/null
+    done
+    HELD_LOCKS=()
 }
 
 ###########################################
@@ -233,6 +278,109 @@ mark_as_processed() {
     log_debug "Marked $volumeID ($key) as processed at $now"
 }
 
+###########################################
+######### PENDING DIALOG QUEUE ############
+###########################################
+
+# Volumes that are protected and waiting for the user's decision, one per
+# line: type|diskID|volumeID|volumeUUID|readOnlyFailed|volumeName
+# The protection pass adds to it; the dialog worker takes from the front.
+
+with_pending_lock() {
+    local waited=0
+    prepare_state_dir || return 1
+    while ! mkdir "$PENDING_LOCK" 2>/dev/null; do
+        if (( waited >= 10 )); then
+            # A holder that died leaves the lock behind; the queue is tiny,
+            # so 10 seconds is far longer than any real holder needs.
+            rm -rf "$PENDING_LOCK" 2>/dev/null
+            continue
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    "$@"
+    local rc=$?
+    rm -rf "$PENDING_LOCK" 2>/dev/null
+    return $rc
+}
+
+valid_pending_entry() {
+    [[ "$1" =~ ^(APFS|HFS|NonEncryptable)\|disk[0-9]+(s[0-9]+)*\|disk[0-9]+(s[0-9]+)*\|([0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})?\|(yes|no)\|.+$ ]]
+}
+
+pending_file_is_trusted() {
+    [[ -f "$PENDING_FILE" && ! -L "$PENDING_FILE" ]] || return 1
+    local info
+    info=$(/usr/bin/stat -f '%u %Lp' "$PENDING_FILE" 2>/dev/null) || return 1
+    [[ "${info%% *}" == "$EUID" && "${info##* }" == "600" ]]
+}
+
+_pending_add() {
+    local entry=$1 uuid=$2 volumeID=$3 line temp
+    temp=$(/usr/bin/mktemp "$STATE_DIR/.pending.XXXXXX") || return 1
+    /bin/chmod 600 "$temp"
+    if pending_file_is_trusted; then
+        while IFS= read -r line; do
+            valid_pending_entry "$line" || continue
+            # One entry per volume: drop an older entry for the same disk
+            IFS='|' read -r _ _ v u _ _ <<< "$line"
+            if [[ -n "$uuid" && "$u" == "$uuid" ]] || [[ -z "$uuid" && "$v" == "$volumeID" ]]; then
+                continue
+            fi
+            printf '%s\n' "$line" >> "$temp"
+        done < "$PENDING_FILE"
+    fi
+    printf '%s\n' "$entry" >> "$temp"
+    /bin/mv -f "$temp" "$PENDING_FILE"
+}
+
+# pending_add TYPE DISKID VOLUMEID FAILED(yes|no) NAME
+pending_add() {
+    local type=$1 diskID=$2 volumeID=$3 failed=$4 name uuid entry
+    name=$(printf '%s' "$5" | /usr/bin/tr -d '\r\n')
+    uuid=$(volume_tracking_key "$volumeID")
+    [[ "$uuid" == bsd:* ]] && uuid=""
+    entry="$type|$diskID|$volumeID|$uuid|$failed|$name"
+    if ! valid_pending_entry "$entry"; then
+        log_warn "Not queuing a dialog for $volumeID: unexpected volume details"
+        return 1
+    fi
+    with_pending_lock _pending_add "$entry" "$uuid" "$volumeID"
+}
+
+_pending_pop() {
+    local line first="" temp
+    pending_file_is_trusted || return 1
+    temp=$(/usr/bin/mktemp "$STATE_DIR/.pending.XXXXXX") || return 1
+    /bin/chmod 600 "$temp"
+    while IFS= read -r line; do
+        valid_pending_entry "$line" || continue
+        if [[ -z "$first" ]]; then
+            first=$line
+        else
+            printf '%s\n' "$line" >> "$temp"
+        fi
+    done < "$PENDING_FILE"
+    /bin/mv -f "$temp" "$PENDING_FILE"
+    [[ -n "$first" ]] || return 1
+    printf '%s\n' "$first"
+}
+
+# Prints the next queued entry and removes it; returns 1 when the queue is empty.
+pending_pop() {
+    with_pending_lock _pending_pop
+}
+
+pending_count() {
+    pending_file_is_trusted || { echo 0; return; }
+    local n=0 line
+    while IFS= read -r line; do
+        valid_pending_entry "$line" && n=$((n + 1))
+    done < "$PENDING_FILE"
+    echo "$n"
+}
+
 
 ###########################################
 ########## COMMAND LINE ARGUMENTS #########
@@ -246,6 +394,7 @@ Monitors and enforces encryption on external drives.
 
 OPTIONS:
     -d, --dry-run           Enable dry-run mode (no actual disk operations)
+        --dialogs           Run the dialog worker (started by the script itself)
     -l, --log-level LEVEL   Set log level: 0=minimal, 1=normal, 2=verbose, 3=debug
     -h, --help              Show this help message
 
@@ -267,9 +416,14 @@ EOF
 # Parse command-line arguments
 DRY_RUN_CLI=""
 LOG_LEVEL_CLI=""
+DIALOG_MODE="no"
 
 while [[ $# -gt 0 ]]; do
     case $1 in
+        --dialogs)
+            DIALOG_MODE="yes"
+            shift
+            ;;
         -d|--dry-run)
             DRY_RUN_CLI="yes"
             shift
@@ -300,8 +454,10 @@ done
 if [[ -n "$DRY_RUN_CLI" ]]; then
     DRY_RUN="$DRY_RUN_CLI"
 else
-    DRY_RUN_RAW=$( /usr/libexec/PlistBuddy -c "Print :dryRun" "$settingsPlist" 2>/dev/null )
-    if [[ $? -ne 0 ]] || [[ -z "$DRY_RUN_RAW" ]]; then
+    # PlistBuddy prints "File Doesn't Exist" to stdout when there is no
+    # settings file; discard that so the log does not report "source: plist".
+    DRY_RUN_RAW=$( /usr/libexec/PlistBuddy -c "Print :dryRun" "$settingsPlist" 2>/dev/null ) || DRY_RUN_RAW=""
+    if [[ -z "$DRY_RUN_RAW" ]]; then
         DRY_RUN="no"
     else
         DRY_RUN="$DRY_RUN_RAW"
@@ -314,8 +470,9 @@ fi
 if [[ -n "$LOG_LEVEL_CLI" ]]; then
     LOG_LEVEL="$LOG_LEVEL_CLI"
 else
-    LOG_LEVEL_RAW=$( /usr/libexec/PlistBuddy -c "Print :logLevel" "$settingsPlist" 2>/dev/null )
-    if [[ $? -ne 0 ]] || [[ -z "$LOG_LEVEL_RAW" ]] || ! [[ "$LOG_LEVEL_RAW" =~ ^[0-3]$ ]]; then
+    LOG_LEVEL_RAW=$( /usr/libexec/PlistBuddy -c "Print :logLevel" "$settingsPlist" 2>/dev/null ) || LOG_LEVEL_RAW=""
+    if ! [[ "$LOG_LEVEL_RAW" =~ ^[0-3]$ ]]; then
+        LOG_LEVEL_RAW=""
         LOG_LEVEL=1
     else
         LOG_LEVEL="$LOG_LEVEL_RAW"
@@ -331,13 +488,18 @@ get_timestamp() {
     date +"%Y-%m-%d %H:%M:%S"
 }
 
+# Errors and warnings go to both logs: stderr is the error log, and stdout
+# keeps the main log readable on its own. Inside $( ), callers must redirect
+# these to stderr so the message is not captured as a value.
 log_error() {
     echo "[$(get_timestamp)] ERROR: $*" >&2
+    echo "[$(get_timestamp)] ERROR: $*"
     logger -p user.error "DiskEncrypter [ERROR]: $*"
 }
 
 log_warn() {
     echo "[$(get_timestamp)] WARNING: $*" >&2
+    echo "[$(get_timestamp)] WARNING: $*"
     logger -p user.warning "DiskEncrypter [WARN]: $*"
 }
 
@@ -424,6 +586,8 @@ track_encrypted_volume() {
     local volumeID=$2
     local volumeType=$3
     ENCRYPTED_VOLUMES+=("$volumeName|$volumeID|$volumeType")
+    # The dialog worker handles each disk in a subshell; record it on disk too
+    [[ -n "$WORKER_SUMMARY_FILE" ]] && printf '%s\n' "$volumeName|$volumeID|$volumeType" >> "$WORKER_SUMMARY_FILE"
     log_debug "Added to tracking: $volumeName ($volumeID) [$volumeType]"
 }
 
@@ -531,9 +695,15 @@ readSettingsFile(){
 
     # New v2.4 settings for non-APFS/HFS disks
     subTitleNonEncryptable=$( readSetting subTitleNonEncryptable "This disk type can't be encrypted without erasing everything on it, so encryption isn't offered here.\n\n- **Keep Read-Only:** close this message and keep using the disk as it is.\n- **Eject:** remove the disk safely." )
+    forceUnmountOnFailure=$( readSetting forceUnmountOnFailure "no" )
+    # Seconds before an unanswered dialog closes (as Keep Read-Only); 0 = never
+    dialogTimeoutSeconds=$( readSetting dialogTimeoutSeconds "900" )
+    [[ "$dialogTimeoutSeconds" =~ ^[0-9]+$ ]] || dialogTimeoutSeconds=900
+    disconnectedMessage=$( readSetting disconnectedMessage "### Disk unmounted to protect your data\n\nThis disk couldn't be made read-only, so it was unmounted. Nothing was written to it. Unplug it and plug it back in to try again." )
+    stillWritableMessage=$( readSetting stillWritableMessage "### This disk is still writable\n\nAnother app is still using it, so it couldn't be made read-only. Quit apps that use this disk, then eject it and plug it back in." )
     headingReadOnly=$( readSetting headingReadOnly "Mounted read-only to protect your data" )
     headingReadOnlyFailed=$( readSetting headingReadOnlyFailed "Could not make this disk read-only" )
-    noteReadOnlyFailed=$( readSetting noteReadOnlyFailed "Files on this disk can still be changed, and **Keep Read-Only** can't protect it. Eject it, then reconnect it to try again." )
+    noteReadOnlyFailed=$( readSetting noteReadOnlyFailed "Files on this disk can still be changed, usually because another app is using it. Choose **Keep Read-Only** to try again, or **Eject** it and plug it back in." )
     secondaryButtonLabelNonEncryptable=$( readSetting secondaryButtonLabelNonEncryptable "Keep Read-Only" )
     exitButtonLabelNonEncryptable=$( readSetting exitButtonLabelNonEncryptable "Eject" )
 
@@ -544,10 +714,11 @@ readSettingsFile(){
     placeholderPassword=$( readSetting placeholderPassword "Enter password here" )
     secondTitlePasswordConfirm=$( readSetting secondTitlePasswordConfirm "Confirm the password" )
     placeholderPasswordConfirm=$( readSetting placeholderPasswordConfirm "Enter the same password again" )
+    hintContainsPasswordMessage=$( readSetting hintContainsPasswordMessage "The hint contained the password, so it was not saved. Anyone holding the disk can read its hint. The disk is still being encrypted, without a hint." )
     passwordMismatchMessage=$( readSetting passwordMismatchMessage "The passwords did not match, so the disk was not encrypted. It stays read-only. Reconnect it to try again." )
     secondaryButtonLabelPassword=$( readSetting secondaryButtonLabelPassword "Keep Read-Only" )
-    passwordRegex=$( readSetting passwordRegex "^.{4,}$" )
-    passwordRegexErrorMessage=$( readSetting passwordRegexErrorMessage "The provided password does not meet the requirements, please use at least 4 characters" )
+    passwordRegex=$( readSetting passwordRegex "^.{8,}$" )
+    passwordRegexErrorMessage=$( readSetting passwordRegexErrorMessage "The password must be at least 8 characters." )
 
     ## Hint text and REGEX requirements
     subTitleHint=$( readSetting subTitleHint "Optionally you can specify a hint, a password hint is a sort of reminder that helps the user remember their password." )
@@ -698,6 +869,17 @@ readPasswordFromDialog() {
     printf '%s' "$first"
 }
 
+# True when the hint contains the password, ignoring case. A hint can be read
+# by anyone holding the disk without unlocking it. Values go through tr's
+# standard input, never its arguments.
+hint_contains_password() {
+    local hint=$1 password=$2 h p
+    [[ -n "$hint" && -n "$password" ]] || return 1
+    h=$(printf '%s' "$hint" | /usr/bin/tr '[:upper:]' '[:lower:]')
+    p=$(printf '%s' "$password" | /usr/bin/tr '[:upper:]' '[:lower:]')
+    [[ "$h" == *"$p"* ]]
+}
+
 readonly_failed() {
     [[ "$READONLY_FAILED" == *" $1 "* ]]
 }
@@ -719,12 +901,22 @@ runDialogAsUser() {
     # Run swiftDialog in the logged-in user's GUI session
     # This is critical when running as root via LaunchDaemon
 
+    # Every dialog stays above other windows and opens centred: swiftDialog
+    # has no Dock icon, so a covered dialog is easy to miss. Unless the caller
+    # set its own timer, it closes after dialogTimeoutSeconds; an unanswered
+    # dialog then counts as Keep Read-Only, which is the safe outcome.
+    local extra=(--ontop --position center)
+    case " $* " in
+        *" --timer "*) ;;
+        *) [[ "$dialogTimeoutSeconds" =~ ^[1-9][0-9]*$ ]] && extra+=(--timer "$dialogTimeoutSeconds" --hidetimerbar) ;;
+    esac
+
     if [[ -n "$loggedInUserUID" ]]; then
         # Use launchctl asuser to run in user's GUI session
-        /bin/launchctl asuser "$loggedInUserUID" sudo -u "$loggedInUser" "$notificationApp" "$@"
+        /bin/launchctl asuser "$loggedInUserUID" sudo -u "$loggedInUser" "$notificationApp" "$@" "${extra[@]}"
     else
         # Fallback to simple sudo -u
-        /usr/bin/sudo -u "$loggedInUser" "$notificationApp" "$@"
+        /usr/bin/sudo -u "$loggedInUser" "$notificationApp" "$@" "${extra[@]}"
     fi
 }
 
@@ -760,44 +952,92 @@ record_enforcement_failure() {
     /bin/mv -f "$temp_file" "$ENFORCEMENT_STATUS_FILE" || /bin/rm -f "$temp_file"
 }
 
+# Tries to unmount one volume, waiting out short "busy" periods. diskutil
+# names the program that blocked each attempt, and that goes in the log.
+unmount_volume_with_retries() {
+    local vol=$1 attempt output
+    for (( attempt = 1; attempt <= READONLY_RETRY_ATTEMPTS; attempt++ )); do
+        if output=$(diskutil unmount "$vol" 2>&1); then
+            (( attempt > 1 )) && log_info "Unmounted $vol on attempt $attempt"
+            return 0
+        fi
+        log_info "Unmount attempt $attempt of $READONLY_RETRY_ATTEMPTS for $vol refused: $(printf '%s' "$output" | /usr/bin/tr '\n' ' ' | /usr/bin/cut -c1-240)"
+        (( attempt < READONLY_RETRY_ATTEMPTS )) && sleep "$READONLY_RETRY_DELAY"
+    done
+    return 1
+}
+
+# Makes one volume read-only, failing closed.
+#   0  verified read-only
+#   1  still mounted writable: nothing non-destructive worked
+#   2  taken offline (ejected, or left unmounted): protected, nothing to ask
+# A forced unmount is used only when forceUnmountOnFailure is "yes", because
+# it can cut off a file being written; the default is "no".
 mountReadOnly() {
     local VolumeID=$1
     local volumeName=$2
 
     log_info "Auto-mounting volume as read-only: $VolumeID ($volumeName)"
-
-    # Unmount only this volume. unmountDisk would also unmount every other
-    # volume on the same physical disk and leave them outside this run.
     log_operation "diskutil unmount" "$VolumeID"
-    if [[ "$DRY_RUN" != "yes" ]]; then
-        if ! diskutil unmount "$VolumeID" >/dev/null 2>&1; then
-            log_error "Could not unmount $VolumeID ($volumeName); it may still be writable"
-            record_enforcement_failure "$VolumeID" "unmount failed"
-            return 1
-        fi
-    fi
-
-    # Mount as read-only
     log_operation "diskutil mount readOnly" "$VolumeID"
-    if [[ "$DRY_RUN" != "yes" ]]; then
-        if ! diskutil mount readOnly "$VolumeID"; then
-            log_error "Failed to mount $VolumeID as read-only"
-            record_enforcement_failure "$VolumeID" "read-only mount failed"
-            return 1
-        fi
+    [[ "$DRY_RUN" == "yes" ]] && return 0
 
-        # A successful command is not proof: read the mount state back.
-        local writable
-        writable=$(diskutil info -plist "$VolumeID" 2>/dev/null | /usr/bin/plutil -extract WritableVolume raw -o - - 2>/dev/null)
-        if [[ "$writable" != "false" ]]; then
-            log_error "$VolumeID ($volumeName) is not confirmed read-only after mounting (WritableVolume=${writable:-unknown})"
-            record_enforcement_failure "$VolumeID" "not confirmed read-only"
+    # Unmount only this volume; unmountDisk would also unmount its siblings.
+    if ! unmount_volume_with_retries "$VolumeID"; then
+        record_enforcement_failure "$VolumeID" "busy: could not unmount"
+        if diskutil eject "$VolumeID" >/dev/null 2>&1; then
+            log_warn "Ejected $VolumeID ($volumeName): it could not be made read-only"
+            DISCONNECTED_VOLUMES+=("$volumeName")
+            return 2
+        fi
+        if [[ "$forceUnmountOnFailure" == "yes" ]] && diskutil unmount force "$VolumeID" >/dev/null 2>&1; then
+            log_warn "Force-unmounted $VolumeID ($volumeName) because forceUnmountOnFailure is yes"
+        else
+            log_error "Could not unmount $VolumeID ($volumeName) after $READONLY_RETRY_ATTEMPTS attempts or eject it; it is still writable"
             return 1
         fi
-        log_info "Verified $VolumeID ($volumeName) is mounted read-only"
     fi
 
+    if ! diskutil mount readOnly "$VolumeID"; then
+        log_warn "Left $VolumeID ($volumeName) unmounted: the read-only mount failed, so nothing can be written to it"
+        record_enforcement_failure "$VolumeID" "left unmounted: read-only mount failed"
+        DISCONNECTED_VOLUMES+=("$volumeName")
+        return 2
+    fi
+
+    # A successful command is not proof: read the mount state back.
+    local writable
+    writable=$(diskutil info -plist "$VolumeID" 2>/dev/null | /usr/bin/plutil -extract WritableVolume raw -o - - 2>/dev/null)
+    if [[ "$writable" != "false" ]]; then
+        log_error "$VolumeID ($volumeName) is not confirmed read-only after mounting (WritableVolume=${writable:-unknown})"
+        record_enforcement_failure "$VolumeID" "not confirmed read-only"
+        if unmount_volume_with_retries "$VolumeID"; then
+            log_warn "Left $VolumeID ($volumeName) unmounted because it mounted writable"
+            DISCONNECTED_VOLUMES+=("$volumeName")
+            return 2
+        fi
+        return 1
+    fi
+
+    log_info "Verified $VolumeID ($volumeName) is mounted read-only"
     return 0
+}
+
+# After a dialog for a volume that could not be made read-only, try once more:
+# the program holding it is often finished by then.
+retry_read_only_if_failed() {
+    local vol=$1 name=$2
+    readonly_failed "$vol" || return 0
+    [[ "$DRY_RUN" == "yes" ]] && return 0
+    log_info "Trying again to make $vol ($name) read-only"
+    mountReadOnly "$vol" "$name"
+    case $? in
+        0) READONLY_FAILED=${READONLY_FAILED// $vol / } ;;
+        2) runDialogAsUser --title "$title" --message "**\"$name\"**\n\n$disconnectedMessage" \
+               --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 & ;;
+        *) runDialogAsUser --title "$title" --message "**\"$name\"**\n\n$stillWritableMessage" \
+               --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 & ;;
+    esac
 }
 
 processAPFSDisk() {
@@ -859,6 +1099,11 @@ processAPFSDisk() {
             else
                 hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage" --json)
                 Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
+                if hint_contains_password "$Passphrase" "$Password"; then
+                    log_warn "Password hint not used: it contained the password"
+                    runDialogAsUser --title "$title" --message "$hintContainsPasswordMessage" --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+                    Passphrase=""
+                fi
             fi
 
             if [[ -n "$Passphrase" ]]; then
@@ -878,8 +1123,9 @@ processAPFSDisk() {
                 log_debug "Progress dialog PID: $dialogPID"
             fi
 
-            log_operation "diskutil unmountDisk" "$VolumeID"
-            [[ "$DRY_RUN" != "yes" ]] && diskutil unmountDisk "$VolumeID" 2>/dev/null
+            # Only this volume: unmountDisk would unmount its siblings too
+            log_operation "diskutil unmount" "$VolumeID"
+            [[ "$DRY_RUN" != "yes" ]] && diskutil unmount "$VolumeID" 2>/dev/null
 
             log_operation "diskutil mount" "$VolumeID"
             [[ "$DRY_RUN" != "yes" ]] && diskutil mount "$VolumeID"
@@ -890,7 +1136,7 @@ processAPFSDisk() {
                 log_info "DRY RUN: Encryption would start for $VolumeID"
                 encryptSuccess=true
             else
-                if diskutil apfs encryptVolume "$VolumeID" -user "disk" -passphrase "$Password"; then
+                if printf '%s' "$Password" | diskutil apfs encryptVolume "$VolumeID" -user "disk" -stdinpassphrase; then
                     encryptSuccess=true
                 else
                     encryptSuccess=false
@@ -904,12 +1150,12 @@ processAPFSDisk() {
                     log_verbose "Setting passphrase hint"
                     sleep 5
 
-                    log_operation "diskutil unmountDisk" "$DiskID"
-                    [[ "$DRY_RUN" != "yes" ]] && diskutil unmountDisk "$DiskID" 2>/dev/null
+                    log_operation "diskutil unmount" "$VolumeID"
+                    [[ "$DRY_RUN" != "yes" ]] && diskutil unmount "$VolumeID" 2>/dev/null
 
                     log_operation "diskutil apfs unlockVolume" "$VolumeID"
 
-                    if [[ "$DRY_RUN" == "yes" ]] || diskutil apfs unlockVolume "$VolumeID" -passphrase "$Password"; then
+                    if [[ "$DRY_RUN" == "yes" ]] || printf '%s' "$Password" | diskutil apfs unlockVolume "$VolumeID" -stdinpassphrase; then
                         log_operation "diskutil apfs setPassphraseHint" "$VolumeID"
 
                         if [[ "$DRY_RUN" != "yes" ]]; then
@@ -954,7 +1200,14 @@ processAPFSDisk() {
         ;;
         2)
         log_info "$loggedInUser decided to keep $DiskID mounted as read-only"
-        # Volume is already mounted read-only from discovery phase
+        # Already read-only from discovery, unless that failed: then try again
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
+        return 2
+        ;;
+        4|10|20|30|201)
+        # Timer, quit key or dialog closed: same as Keep Read-Only
+        log_info "Dialog closed for $DiskID without a choice; keeping it read-only"
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
         return 2
         ;;
         3)
@@ -1021,6 +1274,11 @@ processHFSDisk() {
             else
                 hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage" --json)
                 Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
+                if hint_contains_password "$Passphrase" "$Password"; then
+                    log_warn "Password hint not used: it contained the password"
+                    runDialogAsUser --title "$title" --message "$hintContainsPasswordMessage" --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+                    Passphrase=""
+                fi
             fi
         fi
 
@@ -1033,8 +1291,9 @@ processHFSDisk() {
                 dialogPID=$!
             fi
 
-            log_operation "diskutil unmountDisk" "$VolumeID"
-            [[ "$DRY_RUN" != "yes" ]] && diskutil unmountDisk "$VolumeID" 2>/dev/null
+            # Only this volume: unmountDisk would unmount its siblings too
+            log_operation "diskutil unmount" "$VolumeID"
+            [[ "$DRY_RUN" != "yes" ]] && diskutil unmount "$VolumeID" 2>/dev/null
 
             log_operation "diskutil mount" "$VolumeID"
             [[ "$DRY_RUN" != "yes" ]] && diskutil mount "$VolumeID"
@@ -1064,15 +1323,15 @@ processHFSDisk() {
             if [[ "$convertSuccess" == true ]]; then
                 log_operation "diskutil apfs encryptVolume" "$NewVolumeID -user disk"
 
-                if [[ "$DRY_RUN" == "yes" ]] || diskutil apfs encryptVolume "$NewVolumeID" -user "disk" -passphrase "$Password"; then
+                if [[ "$DRY_RUN" == "yes" ]] || printf '%s' "$Password" | diskutil apfs encryptVolume "$NewVolumeID" -user "disk" -stdinpassphrase; then
                     log_info "Encryption started successfully for $NewVolumeID"
 
                     if [[ -n "$Passphrase" ]]; then
                         sleep 5
-                        log_operation "diskutil unmountDisk" "$NewDiskID"
-                        [[ "$DRY_RUN" != "yes" ]] && diskutil unmountDisk "$NewDiskID" 2>/dev/null
+                        log_operation "diskutil unmount" "$NewVolumeID"
+                        [[ "$DRY_RUN" != "yes" ]] && diskutil unmount "$NewVolumeID" 2>/dev/null
 
-                        if [[ "$DRY_RUN" == "yes" ]] || diskutil apfs unlockVolume "$NewVolumeID" -passphrase "$Password"; then
+                        if [[ "$DRY_RUN" == "yes" ]] || printf '%s' "$Password" | diskutil apfs unlockVolume "$NewVolumeID" -stdinpassphrase; then
                             log_operation "diskutil apfs setPassphraseHint" "$NewVolumeID"
                             [[ "$DRY_RUN" != "yes" ]] && diskutil apfs setPassphraseHint "$NewVolumeID" -user "disk" -hint "$Passphrase"
                             log_info "Passphrase hint set successfully"
@@ -1123,7 +1382,14 @@ processHFSDisk() {
         ;;
         2)
         log_info "$loggedInUser decided to keep $DiskID mounted as read-only"
-        # Volume is already mounted read-only from discovery phase
+        # Already read-only from discovery, unless that failed: then try again
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
+        return 2
+        ;;
+        4|10|20|30|201)
+        # Timer, quit key or dialog closed: same as Keep Read-Only
+        log_info "Dialog closed for $DiskID without a choice; keeping it read-only"
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
         return 2
         ;;
         3)
@@ -1206,7 +1472,8 @@ processNonEncryptableDisk() {
         0)
         # Button 1: Keep Read-Only
         log_info "$loggedInUser chose to keep $DiskID ($volumeName) mounted as read-only"
-        # Volume is already mounted read-only from discovery phase
+        # Already read-only from discovery, unless that failed: then try again
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
 
         # Mark as processed to prevent re-triggering
         mark_as_processed "$VolumeID"
@@ -1216,6 +1483,7 @@ processNonEncryptableDisk() {
         *)
         # Any other exit code (e.g., dialog closed)
         log_info "Dialog closed by user for $DiskID ($volumeName), keeping read-only"
+        retry_read_only_if_failed "$VolumeID" "$volumeName"
 
         # Mark as processed to prevent re-triggering
         mark_as_processed "$VolumeID"
@@ -1284,12 +1552,108 @@ rotate_logs() {
 ############ MAIN EXECUTION ###############
 ###########################################
 
-main() {
-    # Try to acquire lock - exit silently if another instance is running
-    if ! acquire_lock; then
-        log_info "Another instance is running, exiting gracefully"
+# Starts the dialog worker in the background unless one is already running.
+# It outlives this pass: the launchd job sets AbandonProcessGroup.
+start_dialog_worker() {
+    local owner
+    owner=$(cat "$DIALOG_LOCK_FILE/pid" 2>/dev/null)
+    if [[ "$owner" =~ ^[0-9]+$ ]] && kill -0 "$owner" 2>/dev/null; then
+        log_info "Dialog worker already running (PID $owner); it will show the new dialog next"
+        return 0
+    fi
+    log_info "Starting dialog worker"
+    nohup /bin/bash "$SCRIPT_PATH" --dialogs ${DRY_RUN_CLI:+--dry-run} \
+        ${LOG_LEVEL_CLI:+--log-level "$LOG_LEVEL_CLI"} </dev/null &
+    disown 2>/dev/null
+}
+
+# Shows one queued dialog after checking the disk is still the same, still
+# unencrypted and not under a Disk Encrypter Access exception.
+handle_pending_entry() {
+    local entry=$1 volType diskID volumeID uuid failed volName current info
+    IFS='|' read -r volType diskID volumeID uuid failed volName <<< "$entry"
+
+    info=$(diskutil info -plist "${uuid:-$volumeID}" 2>/dev/null)
+    current=$(printf '%s' "$info" | /usr/bin/plutil -extract DeviceIdentifier raw -o - - 2>/dev/null)
+    if [[ "$current" != "$volumeID" ]]; then
+        log_info "Skipping queued dialog for \"$volName\" ($volumeID): the disk is gone or changed"
+        return 0
+    fi
+    if [[ "$(printf '%s' "$info" | /usr/bin/plutil -extract FileVault raw -o - - 2>/dev/null)" == "true" ]]; then
+        log_info "Skipping queued dialog for \"$volName\" ($volumeID): already encrypted"
+        return 0
+    fi
+    if is_volume_write_exception_active "$volumeID"; then
+        return 0
+    fi
+
+    READONLY_FAILED=" "
+    [[ "$failed" == "yes" ]] && READONLY_FAILED=" $volumeID "
+
+    log_info "========================================="
+    log_info "Dialog for \"$volName\" ($volumeID) [$volType]"
+    log_info "========================================="
+    # A subshell, so an error that ends one disk's handling ends only that one
+    (
+        case "$volType" in
+            APFS) processAPFSDisk "$diskID" "$volumeID" "$volName" ;;
+            HFS) processHFSDisk "$diskID" "$volumeID" "$volName" ;;
+            NonEncryptable) processNonEncryptableDisk "$diskID" "$volumeID" "$volName" ;;
+        esac
+    )
+}
+
+run_dialog_worker() {
+    acquire_lock_dir "$DIALOG_LOCK_FILE" 0 || exit 0
+
+    log_info "========================================="
+    log_info "DiskEncrypter dialog worker starting"
+    log_info "========================================="
+
+    loggedInUser=$( scutil <<< "show State:/Users/ConsoleUser" | awk '/Name :/ && ! /loginwindow/ { print $3 }' )
+    if [[ -z "$loggedInUser" ]]; then
+        log_info "No console user: queued dialogs wait until someone logs in"
         exit 0
     fi
+    loggedInUserUID=$(id -u "$loggedInUser")
+    readSettingsFile
+
+    WORKER_SUMMARY_FILE=$(/usr/bin/mktemp "$STATE_DIR/.summary.XXXXXX") || WORKER_SUMMARY_FILE=""
+
+    local entry line
+    while true; do
+        while entry=$(pending_pop); do
+            handle_pending_entry "$entry"
+        done
+        # A pass may have queued a disk just as the queue ran dry
+        release_lock
+        [[ "$(pending_count)" -gt 0 ]] && acquire_lock_dir "$DIALOG_LOCK_FILE" 0 && continue
+        break
+    done
+
+    if [[ -n "$WORKER_SUMMARY_FILE" ]]; then
+        while IFS= read -r line; do
+            [[ -n "$line" ]] && ENCRYPTED_VOLUMES+=("$line")
+        done < "$WORKER_SUMMARY_FILE"
+        /bin/rm -f "$WORKER_SUMMARY_FILE"
+    fi
+    [[ ${#ENCRYPTED_VOLUMES[@]} -gt 0 ]] && show_encryption_summary
+    log_info "Dialog worker finished"
+}
+
+main() {
+    if [[ "$DIALOG_MODE" == "yes" ]]; then
+        run_dialog_worker
+        exit 0
+    fi
+
+    # Try to acquire lock - exit silently if another instance is running
+    if ! acquire_lock; then
+        log_info "Another protection pass is running, exiting"
+        exit 0
+    fi
+    local volumesAtStart
+    volumesAtStart=$(ls -1 /Volumes 2>/dev/null)
 
     # Rotate logs at the start of each run
     rotate_logs
@@ -1305,7 +1669,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.8 (Hardened enforcement)"
+    log_info "Version: 2.4.9 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
@@ -1442,27 +1806,27 @@ main() {
 
                         # Check if this volume is locked
                         if echo "$volumeFileVaultLine" | grep -q "Locked"; then
-                            log_info "Volume $VolumeID ($volumeName) is encrypted and locked, skipping"
+                            log_verbose "Volume $VolumeID ($volumeName) is encrypted and locked, skipping"
                             continue
                         fi
 
                         # Check if this volume is already encrypted (Yes or Yes (Unlocked))
                         if echo "$volumeFileVaultLine" | grep -q "^Yes"; then
-                            log_info "Volume $VolumeID ($volumeName) is already encrypted, skipping"
+                            log_verbose "Volume $VolumeID ($volumeName) is already encrypted, skipping"
                             continue
                         fi
 
                         # Check if volume is mounted read-only
                         volumeMountInfo=$(diskutil info "$VolumeID" 2>/dev/null | grep "Volume Read-Only:" | sed 's/.*Volume Read-Only:[[:space:]]*//')
                         if [[ "$volumeMountInfo" =~ ^Yes ]]; then
-                            log_info "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
+                            log_verbose "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
                             continue
                         fi
 
                         # Check if volume is not mounted at all
                         volumeMounted=$(diskutil info "$VolumeID" 2>/dev/null | grep "Mounted:" | sed 's/.*Mounted:[[:space:]]*//')
                         if [[ "$volumeMounted" == "No" ]]; then
-                            log_info "Volume $VolumeID ($volumeName) is not mounted, skipping"
+                            log_verbose "Volume $VolumeID ($volumeName) is not mounted, skipping"
                             continue
                         fi
 
@@ -1476,7 +1840,12 @@ main() {
 
                             # Protect first. A failure is recorded by mountReadOnly and the volume is
                             # still queued so the user can eject or encrypt it.
-                            if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                            mountReadOnly "$VolumeID" "$volumeName"
+                            roResult=$?
+                            if [[ $roResult -eq 2 ]]; then
+                                continue   # taken offline: protected, nothing to ask
+                            fi
+                            if [[ $roResult -ne 0 ]]; then
                                 READONLY_FAILED+="$VolumeID "
                             fi
 
@@ -1525,14 +1894,14 @@ main() {
                 # Check if volume is mounted read-only
                 volumeMountInfo=$(diskutil info "$VolumeID" 2>/dev/null | grep "Volume Read-Only:" | sed 's/.*Volume Read-Only:[[:space:]]*//')
                 if [[ "$volumeMountInfo" =~ ^Yes ]]; then
-                    log_info "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
+                    log_verbose "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
                     continue
                 fi
 
                 # Check if volume is not mounted at all
                 volumeMounted=$(diskutil info "$VolumeID" 2>/dev/null | grep "Mounted:" | sed 's/.*Mounted:[[:space:]]*//')
                 if [[ "$volumeMounted" == "No" ]]; then
-                    log_info "Volume $VolumeID ($volumeName) is not mounted, skipping"
+                    log_verbose "Volume $VolumeID ($volumeName) is not mounted, skipping"
                     continue
                 fi
 
@@ -1544,7 +1913,12 @@ main() {
 
                 # Protect first. A failure is recorded by mountReadOnly and the volume is
                 # still queued so the user can eject or encrypt it.
-                if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                mountReadOnly "$VolumeID" "$volumeName"
+                roResult=$?
+                if [[ $roResult -eq 2 ]]; then
+                    continue   # taken offline: protected, nothing to ask
+                fi
+                if [[ $roResult -ne 0 ]]; then
                     READONLY_FAILED+="$VolumeID "
                 fi
 
@@ -1581,14 +1955,14 @@ main() {
                 # Check if volume is mounted read-only
                 volumeMountInfo=$(diskutil info "$VolumeID" 2>/dev/null | grep "Volume Read-Only:" | sed 's/.*Volume Read-Only:[[:space:]]*//')
                 if [[ "$volumeMountInfo" =~ ^Yes ]]; then
-                    log_info "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
+                    log_verbose "Volume $VolumeID ($volumeName) is mounted read-only, skipping"
                     continue
                 fi
 
                 # Check if volume is not mounted at all
                 volumeMounted=$(diskutil info "$VolumeID" 2>/dev/null | grep "Mounted:" | sed 's/.*Mounted:[[:space:]]*//')
                 if [[ "$volumeMounted" == "No" ]]; then
-                    log_info "Volume $VolumeID ($volumeName) is not mounted, skipping"
+                    log_verbose "Volume $VolumeID ($volumeName) is not mounted, skipping"
                     continue
                 fi
 
@@ -1600,7 +1974,12 @@ main() {
 
                 # Protect first. A failure is recorded by mountReadOnly and the volume is
                 # still queued so the user can eject or encrypt it.
-                if ! mountReadOnly "$VolumeID" "$volumeName"; then
+                mountReadOnly "$VolumeID" "$volumeName"
+                roResult=$?
+                if [[ $roResult -eq 2 ]]; then
+                    continue   # taken offline: protected, nothing to ask
+                fi
+                if [[ $roResult -ne 0 ]]; then
                     READONLY_FAILED+="$VolumeID "
                 fi
 
@@ -1618,7 +1997,7 @@ main() {
         fi
 
         if [[ "$foundPartitions" == false ]]; then
-            log_warn "No supported unencrypted partitions found on $DiskID"
+            log_verbose "No unencrypted partitions that need a decision on $DiskID"
             log_debug "Storage info: $StorageInfo"
         fi
 
@@ -1630,62 +2009,50 @@ main() {
     log_info "========================================="
 
     # Exit if no unencrypted volumes found
-    if [[ ${#UNENCRYPTED_QUEUE[@]} -eq 0 ]]; then
-        log_info "No unencrypted volumes need a decision"
-        exit 0
+    # Tell the user about disks taken offline because they could not be
+    # protected. Shown without waiting, so other disks are not held up.
+    if [[ ${#DISCONNECTED_VOLUMES[@]} -gt 0 ]] && [[ "$NO_CONSOLE_USER" != "yes" ]] \
+        && [[ "$DRY_RUN" != "yes" ]] && [[ "$notifyUser" == "yes" ]] && [[ -f "$notificationApp" ]]; then
+        local disconnectedList="" name
+        for name in "${DISCONNECTED_VOLUMES[@]}"; do
+            disconnectedList+="**\"$name\"**  "
+        done
+        runDialogAsUser --title "$title" --message "$disconnectedList\n\n$disconnectedMessage" \
+            --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 &
     fi
 
-    if [[ "$NO_CONSOLE_USER" == "yes" ]]; then
-        log_info "No console user: ${#UNENCRYPTED_QUEUE[@]} volume(s) left read-only; dialogs skipped"
-        exit 0
+    # Queue a dialog for each protected volume. The dialog worker shows them
+    # one at a time in its own process, so this pass never waits for a user.
+    local entry volType diskID volumeID volName failed
+    if [[ "$notifyUser" == "yes" ]]; then
+        for entry in "${UNENCRYPTED_QUEUE[@]}"; do
+            IFS='|' read -r volType diskID volumeID volName <<< "$entry"
+            failed="no"
+            readonly_failed "$volumeID" && failed="yes"
+            pending_add "$volType" "$diskID" "$volumeID" "$failed" "$volName" \
+                && log_info "Queued a dialog for \"$volName\" ($volumeID) [$volType]"
+        done
+    elif [[ ${#UNENCRYPTED_QUEUE[@]} -gt 0 ]]; then
+        log_info "notifyUser is off: ${#UNENCRYPTED_QUEUE[@]} volume(s) left read-only without a dialog"
     fi
 
-    # Show what was found
-    log_info "Unencrypted volumes found:"
-    for entry in "${UNENCRYPTED_QUEUE[@]}"; do
-        IFS='|' read -r volType diskID volumeID volName <<< "$entry"
-        log_info "  - \"$volName\" ($volumeID) [$volType]"
-    done
-
-    # PHASE 2: Processing - encrypt each volume in the queue
-    log_info "========================================="
-    log_info "Phase 2: Processing unencrypted volumes"
-    log_info "========================================="
-
-    local queueIndex=0
-    local queueTotal=${#UNENCRYPTED_QUEUE[@]}
-
-    for entry in "${UNENCRYPTED_QUEUE[@]}"; do
-        queueIndex=$((queueIndex + 1))
-        IFS='|' read -r volType diskID volumeID volName <<< "$entry"
-
-        log_info "========================================="
-        log_info "Processing volume $queueIndex of $queueTotal"
-        log_info "Volume: \"$volName\" ($volumeID) [$volType]"
-        log_info "========================================="
-
-        case "$volType" in
-            APFS)
-                processAPFSDisk "$diskID" "$volumeID" "$volName"
-                ;;
-            HFS)
-                processHFSDisk "$diskID" "$volumeID" "$volName"
-                ;;
-            NonEncryptable)
-                processNonEncryptableDisk "$diskID" "$volumeID" "$volName"
-                ;;
-        esac
-    done
-
-    log_info "========================================="
-    log_info "All volumes processed"
-    log_info "Script execution completed"
-    log_info "========================================="
-
-    # Show summary dialog if volumes were encrypted
-    if [[ ${#ENCRYPTED_VOLUMES[@]} -gt 0 ]]; then
-        show_encryption_summary
+    if [[ "$(pending_count)" -gt 0 ]]; then
+        if [[ "$NO_CONSOLE_USER" == "yes" ]]; then
+            log_info "No console user: queued dialogs wait until someone logs in"
+        else
+            start_dialog_worker
+        fi
     fi
+
+    # Anything mounted while this pass ran gets a pass of its own.
+    if [[ "$(ls -1 /Volumes 2>/dev/null)" != "$volumesAtStart" ]] && [[ "${DE_RESCAN:-0}" -lt 3 ]]; then
+        log_info "Volumes changed during this pass; scanning again"
+        release_lock
+        export DE_RESCAN=$(( ${DE_RESCAN:-0} + 1 ))
+        exec /bin/bash "$SCRIPT_PATH" ${DRY_RUN_CLI:+--dry-run} ${LOG_LEVEL_CLI:+--log-level "$LOG_LEVEL_CLI"}
+    fi
+
+    log_info "Protection pass complete"
 }
 
 main

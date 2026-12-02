@@ -2,14 +2,14 @@
 
 set -euo pipefail
 
-version="2.4.8"
+version="2.4.9"
 package_id="com.custom.diskencrypter"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 source_script="$repo_root/DiskEncrypter_Enhanced-NO-ERASE.sh"
 launchdaemon="$script_dir/com.custom.diskencrypter.plist"
 installer_scripts="$script_dir/scripts"
-output_dir="${1:-$repo_root/release/2.4.8}"
+output_dir="${1:-$repo_root/release/2.4.9}"
 signing_identity="${DEVELOPER_ID_INSTALLER:-}"
 notary_profile="${NOTARY_PROFILE:-notary-profile}"
 package_name="DiskEncrypter_Enhanced_v${version}.pkg"
@@ -28,7 +28,7 @@ done
 /bin/bash -n "$installer_scripts/preinstall"
 /bin/bash -n "$installer_scripts/postinstall"
 /usr/bin/plutil -lint "$launchdaemon"
-/usr/bin/grep -q 'Version: 2.4.8' "$source_script"
+/usr/bin/grep -q 'Version: 2.4.9' "$source_script"
 /usr/bin/grep -q 'active-exception.plist' "$source_script"
 
 if [[ -e "$package_path" ]]; then
@@ -36,9 +36,9 @@ if [[ -e "$package_path" ]]; then
     exit 2
 fi
 
-build_root="$(/usr/bin/mktemp -d /private/tmp/diskencrypter-2.4.8.XXXXXX)"
+build_root="$(/usr/bin/mktemp -d /private/tmp/diskencrypter-2.4.9.XXXXXX)"
 cleanup() {
-    [[ "$build_root" == /private/tmp/diskencrypter-2.4.8.* ]] && /bin/rm -rf "$build_root"
+    [[ "$build_root" == /private/tmp/diskencrypter-2.4.9.* ]] && /bin/rm -rf "$build_root"
 }
 trap cleanup EXIT
 
