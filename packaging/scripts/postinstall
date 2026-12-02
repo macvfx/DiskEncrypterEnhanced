@@ -36,8 +36,24 @@ fi
 # A persistent "disabled" override survives reinstall and would stop bootstrap.
 /bin/launchctl enable "system/$label" || fail "could not clear disabled override for $label"
 
-if ! /bin/launchctl bootstrap system "$plist_path"; then
-    fail "could not bootstrap $label"
+# launchd can still be removing the previous job when this runs, and then
+# refuses bootstrap with error 5. Retry for up to 10 seconds. A job that is
+# already loaded is fine: it runs the same path, and kickstart below restarts it.
+loaded=no
+for _ in {1..10}; do
+    if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+        loaded=yes
+        break
+    fi
+    if /bin/launchctl bootstrap system "$plist_path" 2>/dev/null; then
+        loaded=yes
+        break
+    fi
+    /bin/sleep 1
+done
+if [[ "$loaded" != "yes" ]]; then
+    # One last attempt with its error shown in install.log.
+    /bin/launchctl bootstrap system "$plist_path" || fail "could not bootstrap $label after 10 seconds"
 fi
 
 if ! /bin/launchctl kickstart -k "system/$label"; then

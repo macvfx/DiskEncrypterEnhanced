@@ -12,6 +12,7 @@
 - **FIXED:** A password containing " : " was shortened before encryption, so the disk could end up with a different password than the one typed. Passwords are now read from swiftDialog's JSON output, with a confirmation field.
 - **CHANGED:** `downloadSwiftDialog` now defaults to `no`; deploy swiftDialog with your MDM. The download fallback, if enabled, uses a private temporary folder and checks every step.
 - **FIXED:** The installer stops and removes the older `com.custom.diskencrypter.volumewatcher` job, clears a disabled override, and only reports success after confirming the daemon is running the installed script.
+- **FIXED:** Upgrades could fail with "Bootstrap failed: 5" because the new daemon was started before launchd had finished removing the old one. The installer now waits for the old job to go and retries the start for up to 10 seconds.
 
 ## What's New in 2.4.6
 - Adds fail-closed, time-limited UUID exceptions created by Disk Encrypter Access.

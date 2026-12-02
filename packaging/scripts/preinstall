@@ -17,6 +17,16 @@ if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
         echo "Could not stop $label before update." >&2
         exit 1
     fi
+    # bootout returns before launchd has finished removing the job; starting
+    # the new one too soon fails with "Bootstrap failed: 5". Wait until it is gone.
+    for _ in {1..20}; do
+        /bin/launchctl print "system/$label" >/dev/null 2>&1 || break
+        /bin/sleep 0.5
+    done
+    if /bin/launchctl print "system/$label" >/dev/null 2>&1; then
+        echo "$label was still loaded 10 seconds after stopping it." >&2
+        exit 1
+    fi
 fi
 
 exit 0
