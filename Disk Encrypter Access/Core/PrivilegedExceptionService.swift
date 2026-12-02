@@ -12,6 +12,9 @@ enum HelperStatus: Equatable, Sendable {
 protocol PrivilegedExceptionServicing: Sendable {
     func status() async -> HelperStatus
     func register() async throws
+    /// Unregister and register again, so launchd runs the helper bundled in
+    /// this copy of the app rather than one registered by an older copy.
+    func reregister() async throws
     func openApprovalSettings() async
     func snapshot() async throws -> HelperSnapshot
     func auditHistory(limit: Int) async throws -> [ExceptionAuditEvent]
@@ -50,25 +53,47 @@ final class XPCPrivilegedExceptionService: PrivilegedExceptionServicing, @unchec
         }
     }
 
+    func reregister() async throws {
+        if let bundleError = bundledComponentError() {
+            throw PrivilegedServiceError.registrationFailed(bundleError)
+        }
+        do {
+            try await daemon.unregister()
+        } catch {
+            // Not registered is fine: register below either way
+        }
+        do {
+            try daemon.register()
+        } catch {
+            throw Self.registrationError(from: error as NSError)
+        }
+    }
+
     func openApprovalSettings() async {
         SMAppService.openSystemSettingsLoginItems()
     }
 
+    // Time limits (SEC-09). The helper handles requests one at a time, and
+    // starting or ending an exception runs several diskutil commands, each
+    // limited to 60 seconds, so a status request may wait behind one.
+    static let statusTimeout: TimeInterval = 120
+    static let changeTimeout: TimeInterval = 300
+
     func snapshot() async throws -> HelperSnapshot {
-        try await call { proxy, reply in proxy.snapshot(reply: reply) }
+        try await call(timeout: Self.statusTimeout) { proxy, reply in proxy.snapshot(reply: reply) }
     }
 
     func auditHistory(limit: Int = 500) async throws -> [ExceptionAuditEvent] {
-        try await call { proxy, reply in proxy.auditHistory(limit: limit, reply: reply) }
+        try await call(timeout: Self.statusTimeout) { proxy, reply in proxy.auditHistory(limit: limit, reply: reply) }
     }
 
     func begin(_ request: ExceptionRequest) async throws -> HelperSnapshot {
         let data = try Self.encoder.encode(request)
-        return try await call { proxy, reply in proxy.begin(requestData: data, reply: reply) }
+        return try await call(timeout: Self.changeTimeout) { proxy, reply in proxy.begin(requestData: data, reply: reply) }
     }
 
     func revoke(requestID: UUID) async throws -> HelperSnapshot {
-        try await call { proxy, reply in proxy.revoke(requestID: requestID.uuidString, reply: reply) }
+        try await call(timeout: Self.changeTimeout) { proxy, reply in proxy.revoke(requestID: requestID.uuidString, reply: reply) }
     }
 
     private func bundledComponentError() -> String? {
@@ -103,6 +128,7 @@ final class XPCPrivilegedExceptionService: PrivilegedExceptionServicing, @unchec
     }
 
     private func call<Value: Decodable>(
+        timeout: TimeInterval,
         _ operation: @escaping (DiskEncrypterAccessHelperXPC, @escaping (Data?, String?) -> Void) -> Void
     ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
@@ -111,6 +137,11 @@ final class XPCPrivilegedExceptionService: PrivilegedExceptionServicing, @unchec
                 machServiceName: HelperConstants.machServiceName,
                 options: .privileged
             )
+            // A helper that never replies must not leave the app waiting forever
+            DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+                once.resume(.failure(PrivilegedServiceError.timedOut(Int(timeout))))
+                connection.invalidate()
+            }
             connection.remoteObjectInterface = NSXPCInterface(with: DiskEncrypterAccessHelperXPC.self)
             connection.invalidationHandler = {
                 once.resume(.failure(PrivilegedServiceError.connectionLost))
@@ -187,6 +218,7 @@ enum PrivilegedServiceError: LocalizedError {
     case connectionLost
     case helperFailed(String)
     case invalidReply
+    case timedOut(Int)
 
     var errorDescription: String? {
         switch self {
@@ -196,6 +228,8 @@ enum PrivilegedServiceError: LocalizedError {
         case .connectionLost: "The privileged helper is not running or the connection was interrupted."
         case .helperFailed(let detail): detail
         case .invalidReply: "The privileged helper returned an invalid response."
+        case .timedOut(let seconds):
+            "The privileged helper did not answer within \(seconds) seconds. The disk may be busy: eject it, reconnect it and try again."
         }
     }
 }

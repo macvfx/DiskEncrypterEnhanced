@@ -67,6 +67,43 @@ struct ActiveException: Codable, Equatable, Sendable {
 struct HelperSnapshot: Codable, Equatable, Sendable {
     let activeException: ActiveException?
     let auditLogPath: String
+    /// The running helper's own version and build. Helpers before 0.1.2 do
+    /// not send them, so both decode as nil.
+    let helperVersion: String?
+    let helperBuild: String?
+
+    init(
+        activeException: ActiveException?,
+        auditLogPath: String,
+        helperVersion: String? = BuildInfo.version,
+        helperBuild: String? = BuildInfo.build
+    ) {
+        self.activeException = activeException
+        self.auditLogPath = auditLogPath
+        self.helperVersion = helperVersion
+        self.helperBuild = helperBuild
+    }
+}
+
+/// Version of the running program: the app from its Info.plist, the helper
+/// from the Info.plist embedded in its binary.
+enum BuildInfo {
+    static var version: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+    static var build: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+    }
+}
+
+/// After the app is replaced, launchd keeps running the helper it registered
+/// before, until the helper is registered again. 0.1.1 shipped a fix that the
+/// still-running 0.1.0 helper did not have.
+enum HelperVersionCheck {
+    static func isCurrent(appBuild: String?, helperBuild: String?) -> Bool {
+        guard let appBuild, !appBuild.isEmpty else { return true }  // unknown app build: don't act
+        return helperBuild == appBuild
+    }
 }
 
 enum ExceptionValidationError: LocalizedError {

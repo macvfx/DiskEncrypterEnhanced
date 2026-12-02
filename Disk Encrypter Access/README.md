@@ -22,7 +22,7 @@ The existing DiskEncrypter scripts consult the protected state and skip enforcem
 
 Disk Encrypter Access has its own release track inside the DiskEncrypter Enhanced repository. App tags use `access-v<version>` so they remain distinct from DiskEncrypter installer tags.
 
-The current app release is `access-v0.1.1` (build 9). It adds cards in built-in SD card slots; see `RELEASE-NOTES-0.1.1.md`. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
+The current app release is `access-v0.1.2` (build 10). It keeps the privileged helper up to date after the app is replaced, and adds time limits; see `RELEASE-NOTES-0.1.2.md`. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
 
 ## Build and test
 
@@ -54,6 +54,14 @@ An ad-hoc or unsigned development build can compile and run the non-privileged i
 Use [Docs/TESTING.md](Docs/TESTING.md) for the two-Mac signed-build acceptance checklist, evidence requirements, and failure recovery procedure.
 
 Security issues involving helper authorization, protected audit storage, exception expiry, or disk mutation should be reported privately according to the repository [security policy](../SECURITY.md).
+
+## Troubleshooting
+
+**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.2 the app detects an older helper and registers it again by itself, unless an exception is active. The window's footer shows both versions, for example `App 0.1.2 (10) · Helper 0.1.2 (10)`.
+
+If the versions still differ, or you're on 0.1.1 or earlier: open **System Settings > General > Login Items & Extensions**, turn **Disk Encrypter Access** off and on under **Allow in the Background**, then reopen the app.
+
+**A request fails with "did not answer within … seconds".** From 0.1.2, every `diskutil` step has a 60-second limit and every request to the helper has a limit too, so a busy disk ends in an error instead of a frozen window. Eject the disk, reconnect it and try again.
 
 ## Future SimpleMDM reporting
 

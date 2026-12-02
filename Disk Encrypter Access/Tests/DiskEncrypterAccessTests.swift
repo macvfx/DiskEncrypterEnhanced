@@ -53,6 +53,45 @@ final class DiskEncrypterAccessTests: XCTestCase {
         XCTAssertTrue(volume.isEligible)
     }
 
+    func testHelperVersionCheck() {
+        XCTAssertTrue(HelperVersionCheck.isCurrent(appBuild: "10", helperBuild: "10"))
+        XCTAssertFalse(HelperVersionCheck.isCurrent(appBuild: "10", helperBuild: "9"))
+        // Helpers before 0.1.2 report no build: treat as outdated
+        XCTAssertFalse(HelperVersionCheck.isCurrent(appBuild: "10", helperBuild: nil))
+        // If the app's own build is unknown, do nothing
+        XCTAssertTrue(HelperVersionCheck.isCurrent(appBuild: nil, helperBuild: nil))
+    }
+
+    func testSnapshotFromOlderHelperHasNoVersion() throws {
+        let json = #"{"auditLogPath":"/Library/Logs/DiskEncrypter/exceptions.jsonl"}"#
+        let snapshot = try JSONDecoder().decode(HelperSnapshot.self, from: Data(json.utf8))
+        XCTAssertNil(snapshot.activeException)
+        XCTAssertNil(snapshot.helperBuild)
+        XCTAssertNil(snapshot.helperVersion)
+    }
+
+    func testCommandRunnerStopsAHungCommand() {
+        let runner = ProcessCommandRunner(timeout: 1)
+        let started = Date()
+        XCTAssertThrowsError(try runner.run("/bin/sleep", arguments: ["20"])) { error in
+            XCTAssertTrue(error is CommandTimedOut)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+    }
+
+    func testCommandRunnerReadsLargeOutputWithoutStalling() throws {
+        // More than a pipe buffer on both streams: the old runner waited for
+        // exit before reading, so a command like this could never finish.
+        let runner = ProcessCommandRunner(timeout: 20)
+        let output = try runner.run(
+            "/bin/sh",
+            arguments: ["-c", "head -c 300000 /dev/zero | tr '\\\\0' a; head -c 200000 /dev/zero | tr '\\\\0' b >&2"]
+        )
+        XCTAssertEqual(output.status, 0)
+        XCTAssertEqual(output.stdout.count, 300_000)
+        XCTAssertEqual(output.stderr.count, 200_000)
+    }
+
     func testAcceptsCardInBuiltInSDSlot() throws {
         // A built-in SD card slot is internal to diskutil, but the card is
         // removable media. 0.1.0 rejected it, so it never appeared.

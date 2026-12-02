@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum VolumeDiscoveryError: LocalizedError {
@@ -22,7 +23,19 @@ protocol CommandRunning: Sendable {
     func run(_ executable: String, arguments: [String]) throws -> CommandOutput
 }
 
+struct CommandTimedOut: LocalizedError {
+    let command: String
+    let seconds: Int
+    var errorDescription: String? {
+        "\(command) did not finish within \(seconds) seconds and was stopped. The disk may be busy or not responding."
+    }
+}
+
+/// Runs a command with a time limit (SEC-09). Output is read while the command
+/// runs, so a command that writes a lot cannot fill its pipe and stall.
 struct ProcessCommandRunner: CommandRunning {
+    var timeout: TimeInterval = 60
+
     func run(_ executable: String, arguments: [String]) throws -> CommandOutput {
         let process = Process()
         let stdout = Pipe()
@@ -31,13 +44,50 @@ struct ProcessCommandRunner: CommandRunning {
         process.arguments = arguments
         process.standardOutput = stdout
         process.standardError = stderr
+
+        let collected = CollectedOutput()
+        let readers = DispatchGroup()
+        for (pipe, isError) in [(stdout, false), (stderr, true)] {
+            readers.enter()
+            DispatchQueue.global().async {
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                collected.store(data, isError: isError)
+                readers.leave()
+            }
+        }
+
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         try process.run()
-        process.waitUntilExit()
+
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            process.terminate()
+            if exited.wait(timeout: .now() + 5) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                _ = exited.wait(timeout: .now() + 5)
+            }
+            _ = readers.wait(timeout: .now() + 5)
+            let name = ([URL(fileURLWithPath: executable).lastPathComponent] + arguments.prefix(1)).joined(separator: " ")
+            throw CommandTimedOut(command: name, seconds: Int(timeout))
+        }
+        _ = readers.wait(timeout: .now() + 10)
         return CommandOutput(
             status: process.terminationStatus,
-            stdout: stdout.fileHandleForReading.readDataToEndOfFile(),
-            stderr: stderr.fileHandleForReading.readDataToEndOfFile()
+            stdout: collected.stdout,
+            stderr: collected.stderr
         )
+    }
+}
+
+private final class CollectedOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var stdout = Data()
+    private(set) var stderr = Data()
+
+    func store(_ data: Data, isError: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if isError { stderr = data } else { stdout = data }
     }
 }
 

@@ -175,6 +175,17 @@ struct ContentView: View {
             Text(model.helperStatusText)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+
+            if let update = model.helperUpdateMessage {
+                Label(update, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
+            Text(model.versionText)
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .textSelection(.enabled)
         }
     }
 

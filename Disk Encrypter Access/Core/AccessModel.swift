@@ -20,7 +20,13 @@ final class AccessModel: ObservableObject {
     @Published private(set) var auditEvents: [ExceptionAuditEvent] = []
     @Published private(set) var isLoadingHistory = false
     @Published private(set) var historyError: String?
+    @Published private(set) var helperVersion: String?
+    @Published private(set) var helperBuild: String?
+    @Published private(set) var helperUpdateMessage: String?
     let currentUserIsAdmin: Bool
+    let appVersion = BuildInfo.version
+    let appBuild = BuildInfo.build
+    private var reregistrationAttempted = false
 
     private let discovery: DiskutilVolumeDiscovery
     private let service: any PrivilegedExceptionServicing
@@ -59,7 +65,24 @@ final class AccessModel: ObservableObject {
         if !currentUserIsAdmin { return "Only an administrator can request an exception." }
         if activeException != nil { return "End the current exception before requesting another one." }
         if helperStatus != .ready { return "Privileged helper approval is required before disk access can change." }
+        if !helperIsCurrent {
+            return helperUpdateMessage ?? "The privileged helper is older than this app. Reopen the app to update it."
+        }
         return nil
+    }
+
+    /// False when the running helper comes from an older copy of the app.
+    var helperIsCurrent: Bool {
+        HelperVersionCheck.isCurrent(appBuild: appBuild, helperBuild: helperBuild)
+    }
+
+    var versionText: String {
+        let app = "App \(appVersion ?? "?") (\(appBuild ?? "?"))"
+        guard helperStatus == .ready else { return app }
+        let helper = helperBuild == nil
+            ? "Helper older than 0.1.2"
+            : "Helper \(helperVersion ?? "?") (\(helperBuild ?? "?"))"
+        return "\(app) · \(helper)"
     }
 
     var canStartException: Bool {
@@ -90,7 +113,8 @@ final class AccessModel: ObservableObject {
             volumes = newVolumes
             helperStatus = newStatus
             if newStatus == .ready {
-                activeException = try await service.snapshot().activeException
+                apply(try await service.snapshot())
+                try await updateHelperIfOutdated()
             } else {
                 activeException = nil
             }
@@ -114,13 +138,53 @@ final class AccessModel: ObservableObject {
             return
         }
         do {
-            activeException = try await service.snapshot().activeException
+            apply(try await service.snapshot())
             if previous != nil, activeException == nil {
                 volumes = try await discovery.mountedUnencryptedExternalVolumes()
             }
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func apply(_ snapshot: HelperSnapshot) {
+        activeException = snapshot.activeException
+        helperVersion = snapshot.helperVersion
+        helperBuild = snapshot.helperBuild
+    }
+
+    /// After the app is replaced, launchd keeps running the helper registered
+    /// by the old copy. Register again once, so it runs the bundled helper,
+    /// but never while an exception is active: that helper still owns it.
+    private func updateHelperIfOutdated() async throws {
+        guard !helperIsCurrent else {
+            helperUpdateMessage = nil
+            return
+        }
+        if activeException != nil {
+            helperUpdateMessage = "The privileged helper is older than this app. End the current exception, then reopen the app to update the helper."
+            return
+        }
+        guard !reregistrationAttempted else {
+            helperUpdateMessage = "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
+            return
+        }
+        reregistrationAttempted = true
+        do {
+            try await service.reregister()
+        } catch PrivilegedServiceError.approvalRequired {
+            helperStatus = .requiresApproval
+            helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
+            return
+        }
+        // launchd starts the new helper on demand; give it a moment
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        helperStatus = await service.status()
+        if helperStatus == .ready {
+            apply(try await service.snapshot())
+        }
+        helperUpdateMessage = helperIsCurrent ? nil
+            : "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
     }
 
     func startException() async {
