@@ -15,7 +15,7 @@ extract() { sed -n "/^$1() {/,/^}/p" "$script"; }
 for fn in prepare_state_dir valid_tracking_entry tracking_file_is_trusted \
           is_recently_processed mark_as_processed dialog_text_value \
           readonly_failed build_disk_message hint_contains_password \
-          unmount_volume_with_retries mountReadOnly \
+          unmount_volume_with_retries volume_mount_point volume_gone_from mountReadOnly \
           acquire_lock_dir release_lock with_pending_lock valid_pending_entry \
           pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count \
           fill_name mark_encrypting clear_encrypting is_being_encrypted; do
@@ -153,9 +153,15 @@ diskutil() {
     case "$1" in
         unmount) echo unmount >> "$calls"
                  (( $(grep -c '^unmount$' "$calls") > FAKE_BUSY )) || { echo "dissented by PID 1 (test)"; return 1; } ;;
-        eject)   echo eject >> "$calls"; [[ $FAKE_EJECT == ok ]] ;;
+        eject)   echo eject >> "$calls"
+                 case $FAKE_EJECT in
+                     ok) FAKE_MOUNTED=no; return 0 ;;
+                     gone) FAKE_MOUNTED=no; return 1 ;;   # ejected, but reports failure
+                     *) return 1 ;;
+                 esac ;;
         mount)   echo mount >> "$calls"; [[ $FAKE_MOUNT == ok ]] ;;
-        info)    printf '<?xml version="1.0"?><plist version="1.0"><dict><key>WritableVolume</key><%s/></dict></plist>' "$FAKE_WRITABLE" ;;
+        info)    mp=""; [[ $FAKE_MOUNTED == yes ]] && mp="/Volumes/DiskEncrypterTestCard-$$"
+                 printf '<?xml version="1.0"?><plist version="1.0"><dict><key>WritableVolume</key><%s/><key>MountPoint</key><string>%s</string></dict></plist>' "$FAKE_WRITABLE" "$mp" ;;
     esac
 }
 log_operation() { :; }; record_enforcement_failure() { :; }
@@ -166,7 +172,7 @@ READONLY_RETRY_ATTEMPTS=10
 # shellcheck disable=SC2034
 READONLY_RETRY_DELAY=0
 ro() {   # busy-count eject mount writable force
-    : > "$calls"; FAKE_BUSY=$1; FAKE_EJECT=$2; FAKE_MOUNT=$3; FAKE_WRITABLE=$4
+    : > "$calls"; FAKE_BUSY=$1; FAKE_EJECT=$2; FAKE_MOUNT=$3; FAKE_WRITABLE=$4; FAKE_MOUNTED=yes
     # shellcheck disable=SC2034
     forceUnmountOnFailure=$5; FAKE_FORCE=ok
     mountReadOnly disk9s1 Card >/dev/null 2>&1; echo $?
@@ -176,6 +182,7 @@ check "busy until the end, eject refused, no force: still writable" "$(ro 99 fai
 check "  ...and force was not used" "$(grep -c '^force$' "$calls")" "0"
 check "  ...after 10 unmount attempts" "$(grep -c '^unmount$' "$calls")" "10"
 check "busy until the end, eject works: taken offline" "$(ro 99 ok ok false no)" "2"
+check "eject reports failure but card is gone (built-in SD slot): taken offline" "$(ro 99 gone ok false no)" "2"
 check "busy until the end, force allowed: forced, then read-only" "$(ro 99 fail ok false yes)" "0"
 check "read-only mount fails: left unmounted" "$(ro 0 fail fail false no)" "2"
 check "mounts writable anyway: unmounted again" "$(ro 0 fail ok true no)" "2"
@@ -263,6 +270,14 @@ check "integrity check names the current version" "$(grep -c "verified-$script_v
 for f in "$inv"/check-*.sh; do
     check "$(basename "$f") parses" "$(/bin/bash -n "$f" 2>&1 && echo ok)" "ok"
 done
+
+# 19. HFS+ and ExFAT/FAT/NTFS disks arrive as /dev/diskN; they must queue.
+#     In 2.4.11 they were rejected, so camera cards never got a dialog.
+rm -f "$PENDING_FILE"
+check "/dev/ disk identifier queues" "$(result pending_add NonEncryptable /dev/disk6 disk6s1 no SD_Card)" "yes"
+check "queued entry uses the plain identifier" "$(pending_pop)" "NonEncryptable|disk6|disk6s1||no|SD_Card"
+check "HFS+ with /dev/ identifier queues" "$(result pending_add HFS /dev/disk7 disk7s2 no Old)" "yes"
+pending_pop >/dev/null
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -86,6 +86,12 @@
 #                       read-only again instead of being left writable
 #                     - Compact notices; "N more disks waiting" in queued dialogs
 #                     - Rescan only when a volume appeared, not after own remounts
+# v2.4.12 - 12/02/2026 - HFS+ and ExFAT/FAT/NTFS disks never got a dialog: their
+#                       disk identifier arrives as /dev/diskN and the queue
+#                       rejected it. Identifiers are now stored without /dev/
+#                     - A built-in SD card slot can eject a card and still report
+#                       failure; eject is now judged by whether the card is
+#                       still mounted, so the card is reported as unmounted
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -354,6 +360,11 @@ _pending_add() {
 # pending_add TYPE DISKID VOLUMEID FAILED(yes|no) NAME
 pending_add() {
     local type=$1 diskID=$2 volumeID=$3 failed=$4 name uuid entry
+    # Discovery gives the physical disk of HFS+ and ExFAT/FAT/NTFS volumes as
+    # /dev/diskN; the queue stores plain identifiers. In 2.4.11 the /dev/ form
+    # was rejected, so those disks never got a dialog.
+    diskID=${diskID#/dev/}
+    volumeID=${volumeID#/dev/}
     name=$(printf '%s' "$5" | /usr/bin/tr -d '\r\n')
     uuid=$(volume_tracking_key "$volumeID")
     [[ "$uuid" == bsd:* ]] && uuid=""
@@ -1050,6 +1061,21 @@ unmount_volume_with_retries() {
 #   2  taken offline (ejected, or left unmounted): protected, nothing to ask
 # A forced unmount is used only when forceUnmountOnFailure is "yes", because
 # it can cut off a file being written; the default is "no".
+# Prints the volume's mount point, or nothing when it is not mounted or gone.
+volume_mount_point() {
+    diskutil info -plist "$1" 2>/dev/null | /usr/bin/plutil -extract MountPoint raw -o - - 2>/dev/null
+}
+
+# True when the volume is no longer mounted. Two signals must agree: diskutil
+# reports no mount point, and the mount table no longer lists the folder it
+# was mounted on. One failed lookup alone never counts as "unmounted".
+volume_gone_from() {
+    local vol=$1 previousMountPoint=$2
+    [[ -z "$(volume_mount_point "$vol")" ]] || return 1
+    [[ -z "$previousMountPoint" ]] && return 0
+    ! /sbin/mount | /usr/bin/grep -qF " on $previousMountPoint ("
+}
+
 mountReadOnly() {
     local VolumeID=$1
     local volumeName=$2
@@ -1062,7 +1088,12 @@ mountReadOnly() {
     # Unmount only this volume; unmountDisk would also unmount its siblings.
     if ! unmount_volume_with_retries "$VolumeID"; then
         record_enforcement_failure "$VolumeID" "busy: could not unmount"
-        if diskutil eject "$VolumeID" >/dev/null 2>&1; then
+        local mountedAt
+        mountedAt=$(volume_mount_point "$VolumeID")
+        # Judge the eject by its result, not its exit code: a built-in SD card
+        # slot can eject the card and still report a failure.
+        diskutil eject "$VolumeID" >/dev/null 2>&1
+        if volume_gone_from "$VolumeID" "$mountedAt"; then
             log_warn "Ejected $VolumeID ($volumeName): it could not be made read-only"
             DISCONNECTED_VOLUMES+=("$volumeName")
             return 2
@@ -1727,7 +1758,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.11 (Hardened enforcement)"
+    log_info "Version: 2.4.12 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"

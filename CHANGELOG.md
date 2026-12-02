@@ -1,6 +1,10 @@
 # Changelog
 
-Newest first. The current release is 2.4.11; its user-facing notes are in `RELEASE-NOTES-2.4.11.md`. Versions before 2.4.11 are superseded and have security issues: don't deploy them.
+Newest first. The current release is 2.4.12 (`RELEASE-NOTES-2.4.12.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
+
+## 2.4.12 (released 2 December 2026)
+- **FIXED:** HFS+ and ExFAT/FAT/NTFS disks never got a dialog in 2.4.11. Cause: discovery gives their physical disk as `/dev/diskN`, and the dialog queue's validation accepted only `diskN`, so the entry was rejected ("Not queuing a dialog … unexpected volume details"). The tests had used `diskN` only. Identifiers are now stored without `/dev/`; a test uses the real form.
+- **FIXED:** A card ejected after staying busy was logged as "still writable" with no notice. Cause: a built-in SD card slot returns a failure from `diskutil eject` even when the card is ejected, and the script trusted the exit code. Eject is now judged by the result: no mount point from `diskutil` and no entry in the mount table.
 
 ## 2.4.11 (released 2 December 2026)
 - **FIXED:** Encrypting a disk showed up to three windows with countdown bars ("Encrypting…", "Encryption Complete", "Encryption Summary"). The bars were timers, not progress, and the first window often stayed open because the wrong process was stopped. "Encryption Complete" also said the disk was encrypted when encryption had only started. There is now one notice, "Encryption started", and the summary appears only when more than one disk was encrypted.

@@ -1,6 +1,6 @@
 # DiskEncrypter managed Mac inventory kit
 
-Read-only checks for SimpleMDM custom attributes. Pinned to enforcement **2.4.11**; optional Access app **0.1.0, build 8**.
+Read-only checks for SimpleMDM custom attributes. Pinned to enforcement **2.4.12**; optional Access app **0.1.0, build 8**.
 
 **Each release:** update the pinned values in `check-installed-script-version.sh`, `check-script-integrity.sh` and `check-installation-health.sh` (script SHA-256, LaunchDaemon SHA-256 and version), and the expected values below. `tests/test-enforcement-state.sh` fails until the pins match the repository's script and LaunchDaemon. `check-enforcement-status.sh` has nothing pinned and needs no update.
 
@@ -10,10 +10,10 @@ These standalone Bash scripts read local installation evidence and print one lin
 
 | Script | Suggested custom attribute | Expected current value | Meaning |
 | --- | --- | --- | --- |
-| [Enforcement status](scripts/check-enforcement-status.sh) | `de_status` | `2.4.11 loaded` | **Start here.** Short: installed version and whether the LaunchDaemon is loaded. `not-installed` when absent. |
-| [Package version](scripts/check-package-version.sh) | `de_package_version` | `2.4.11` | Installed package receipt, which may outlive the payload. |
-| [Installed script version](scripts/check-installed-script-version.sh) | `de_script_version` | `2.4.11` | Exact approved no-erase script; other banners are explicitly unverified. |
-| [Script integrity](scripts/check-script-integrity.sh) | `de_script_integrity` | `verified-2.4.11-no-erase` | SHA-256 match to the approved script bytes. |
+| [Enforcement status](scripts/check-enforcement-status.sh) | `de_status` | `2.4.12 loaded` | **Start here.** Short: installed version and whether the LaunchDaemon is loaded. `not-installed` when absent. |
+| [Package version](scripts/check-package-version.sh) | `de_package_version` | `2.4.12` | Installed package receipt, which may outlive the payload. |
+| [Installed script version](scripts/check-installed-script-version.sh) | `de_script_version` | `2.4.12` | Exact approved no-erase script; other banners are explicitly unverified. |
+| [Script integrity](scripts/check-script-integrity.sh) | `de_script_integrity` | `verified-2.4.12-no-erase` | SHA-256 match to the approved script bytes. |
 | [Access app version](scripts/check-access-app-version.sh) | `de_access_version` | `0.1.0+8` | Version/build of the app in `/Applications`, not a running helper attestation. |
 | [Installation health](scripts/check-installation-health.sh) | `de_installation_health` | Starts with `status=READY;` | Combined package, payload, launchd and configuration observations with timestamp. |
 
@@ -45,7 +45,7 @@ All scripts exit zero after returning an inventory value, including `missing` or
 ## Read the results correctly
 
 - `missing`: the receipt or expected installation path was not found; inspect job errors before concluding absence.
-- `unverified-2.4.6`: the banner claims 2.4.6, but the bytes are not the approved 2.4.11 payload. Expect this on Macs not yet upgraded. A stale banner is possible; do not assume this certifies 2.4.6.
+- `unverified-2.4.6`: the banner claims 2.4.6, but the bytes are not the approved 2.4.12 payload. Expect this on Macs not yet upgraded. A stale banner is possible; do not assume this certifies 2.4.6.
 - `unrecognized-<sha256>`: a readable script differs from the approved payload. Customization, another version, damage and tampering all require investigation; the value does not distinguish them.
 - `unreadable`, `unknown`, `symlink-review`: no positive version/integrity assertion is possible.
 - `status=REVIEW`: one or more health checks need investigation; see the `issues` field.

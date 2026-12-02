@@ -1,7 +1,7 @@
 #!/bin/bash
 # Read-only inventory for SimpleMDM Auto Attributes. Produces exactly one line.
 # Does not execute DiskEncrypter, mount disks, change launchd, or read audit reasons.
-# Baseline: official 2.4.11 NO-ERASE script and package LaunchDaemon.
+# Baseline: official 2.4.12 NO-ERASE script and package LaunchDaemon.
 # READY means expected installation/configuration; it is NOT a live disk test.
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export LC_ALL=C
@@ -10,7 +10,7 @@ main() {
     local script='/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh'
     local plist='/Library/LaunchDaemons/com.custom.diskencrypter.plist'
     local settings='/Library/Managed Preferences/com.custom.diskencrypter.plist'
-    local expected_script='30e10e6ba77ac3616c53061825f11c3507700847a7d7116d75e646ff77884d46'
+    local expected_script='6c669bfc6dd0fd8116baa0b05c3611b8a72ba79d395dc96b09cf0c5e0f3aefd8'
     local expected_plist='c55caad0c57aec8d9290ec07f75f12f82bc8b7fe819b6d6fa92e366270381e47'
     local status=REVIEW version=missing receipt=none integrity=missing config=missing
     local daemon=unloaded enabled=unknown legacy=absent permissions=unknown dryrun=no
@@ -25,7 +25,7 @@ main() {
         version=${version:-unknown}
         hash=$(shasum -a 256 "$script" | awk '{print $1}')
         integrity=unrecognized
-        [[ "$hash" == "$expected_script" ]] && integrity=verified-2.4.11-no-erase
+        [[ "$hash" == "$expected_script" ]] && integrity=verified-2.4.12-no-erase
     elif [[ -e "$script" ]]; then
         version=unreadable
         integrity=unreadable
@@ -84,9 +84,9 @@ main() {
     fi
     launchctl print system/com.macvfx.DiskEncrypterAccess.Helper >/dev/null 2>&1 && helper=loaded
 
-    [[ "$version" != 2.4.11 ]] && issues="${issues}script,"
-    [[ "$receipt" != 2.4.11 ]] && issues="${issues}receipt,"
-    [[ "$integrity" != verified-2.4.11-no-erase ]] && issues="${issues}hash,"
+    [[ "$version" != 2.4.12 ]] && issues="${issues}script,"
+    [[ "$receipt" != 2.4.12 ]] && issues="${issues}receipt,"
+    [[ "$integrity" != verified-2.4.12-no-erase ]] && issues="${issues}hash,"
     [[ "$config" != verified ]] && issues="${issues}config,"
     [[ "$daemon" != loaded ]] && issues="${issues}daemon,"
     [[ "$enabled" != yes ]] && issues="${issues}disabled,"

@@ -1,8 +1,15 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.11
+- **Version:** 2.4.12
 - **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.12
+
+- Camera cards (ExFAT/FAT/NTFS) and HFS+ disks get their dialog again; in 2.4.11 they were protected but no dialog appeared.
+- A card ejected because it stayed busy is reported correctly, with a "Disk unmounted to protect your data" notice. Built-in SD card slots report eject as a failure even when it works.
+
+Full notes: `RELEASE-NOTES-2.4.12.md`.
 
 ## What's New in 2.4.11
 
@@ -32,7 +39,8 @@ DiskEncrypterEnhanced/
 ├── inventory/                             # Read-only SimpleMDM checks (start with check-enforcement-status.sh)
 ├── docs/                                  # Design notes (native migration options)
 ├── uninstall_launchdaemon.sh              # Removes the daemon, script and receipt
-├── RELEASE-NOTES-2.4.11.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.12.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.11.md                # Security release notes (fixes since 2.4.6)
 ├── CHANGELOG.md                           # Earlier versions and per-build history
 └── Disk Encrypter Access/                 # Optional exception app and helper
 ```
@@ -47,7 +55,7 @@ DiskEncrypter and Disk Encrypter Access share the protected exception-state cont
 
 | Component | Release tags | Current release | Purpose |
 |---|---|---|---|
-| DiskEncrypter installer | `2.4.6`, `2.4.11`, … | [`2.4.11`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.11) | Installs the enforcement script and LaunchDaemon. |
+| DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, … | [`2.4.12`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.12) | Installs the enforcement script and LaunchDaemon. |
 | Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | `access-v0.1.0` | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
 
 Install DiskEncrypter before using the Access app. The Access app does not replace or globally unload the enforcement daemon.
@@ -71,7 +79,7 @@ Deploy settings as a configuration profile for the preference domain `com.custom
 Check the package's SHA-256 against the release notes, then install it with your MDM (Munki, SimpleMDM) or locally:
 
 ```bash
-sudo installer -pkg DiskEncrypter_Enhanced_v2.4.11.pkg -target /
+sudo installer -pkg DiskEncrypter_Enhanced_v2.4.12.pkg -target /
 ```
 
 The package installs the script and LaunchDaemon, removes an old manual install's job, clears a disabled override, starts the daemon and confirms it is running the installed script. It defers while a Disk Encrypter Access exception is active.
