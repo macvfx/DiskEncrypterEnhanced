@@ -17,7 +17,8 @@ for fn in prepare_state_dir valid_tracking_entry tracking_file_is_trusted \
           readonly_failed build_disk_message hint_contains_password \
           unmount_volume_with_retries mountReadOnly \
           acquire_lock_dir release_lock with_pending_lock valid_pending_entry \
-          pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count; do
+          pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count \
+          fill_name mark_encrypting clear_encrypting is_being_encrypted; do
     eval "$(extract "$fn")"
 done
 
@@ -214,6 +215,37 @@ kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 #     LaunchDaemon ("can't detach from console") without running anything.
 check "no nohup outside comments" "$(grep -cE '^[[:space:]]*[^#[:space:]].*\bnohup\b' "$script")" "0"
 check "worker started as a background process" "$(grep -cE '^[[:space:]]*/bin/bash "\$SCRIPT_PATH" --dialogs' "$script")" "1"
+
+# 15. Notices: names fill the {name} placeholder literally.
+check "name placed in message" "$(fill_name 'Done: **{name}** ok, {name}' 'Card')" 'Done: **"Card"** ok, "Card"'
+check "name with & and backslash kept" "$(fill_name '{name}' 'A&B\x')" '"A&B\x"'
+
+# 16. The dialog tells the user when more disks are queued.
+# shellcheck disable=SC2034
+READONLY_FAILED=" "
+# shellcheck disable=SC2034
+DISKS_WAITING=2
+check "two more disks waiting" "$([[ $(build_disk_message C disk9s2 APFS B) == *"2 more disks are waiting"* ]] && echo yes || echo no)" "yes"
+# shellcheck disable=SC2034
+DISKS_WAITING=1
+check "one more disk waiting" "$([[ $(build_disk_message C disk9s2 APFS B) == *"1 more disk is waiting"* ]] && echo yes || echo no)" "yes"
+# shellcheck disable=SC2034
+DISKS_WAITING=0
+check "no line when nothing waits" "$([[ $(build_disk_message C disk9s2 APFS B) == *waiting* ]] && echo yes || echo no)" "no"
+
+# 17. A disk being encrypted is left alone by the protection pass, but only
+#     while the worker that marked it is still running.
+# shellcheck disable=SC2034
+ENCRYPTING_MARKER="$STATE_DIR/encrypting"
+clear_encrypting
+mark_encrypting disk9s1; mark_encrypting disk9s3
+check "marked disk is being encrypted" "$(result is_being_encrypted disk9s1)" "yes"
+check "second marked disk too" "$(result is_being_encrypted disk9s3)" "yes"
+check "other disk is not" "$(result is_being_encrypted disk9s2)" "no"
+printf 'disk9s4|999999\n' >> "$ENCRYPTING_MARKER"
+check "marker from a dead worker ignored" "$(result is_being_encrypted disk9s4)" "no"
+clear_encrypting
+check "cleared marker" "$(result is_being_encrypted disk9s1)" "no"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

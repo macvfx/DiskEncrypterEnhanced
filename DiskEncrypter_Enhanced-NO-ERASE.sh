@@ -75,6 +75,17 @@
 # v2.4.10 - 12/02/2026 - The dialog worker never started under launchd: nohup
 #                       exits with "can't detach from console" in a system
 #                       daemon. Started as a plain background process instead
+# v2.4.11 - 12/02/2026 - Encrypting showed up to three countdown windows that
+#                       looked like progress but were timers, and one never
+#                       closed (the wrong process was stopped). Now one notice:
+#                       "Encryption started". HFS+ conversion shows a real
+#                       working window. Summary only for more than one disk
+#                     - The protection pass could make a disk read-only in the
+#                       middle of encryption; a marker now holds it off
+#                     - A disk whose encryption or conversion fails is made
+#                       read-only again instead of being left writable
+#                     - Compact notices; "N more disks waiting" in queued dialogs
+#                     - Rescan only when a volume appeared, not after own remounts
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -94,6 +105,8 @@ STATE_DIR="/var/db/DiskEncrypter"
 PROCESSED_VOLUMES_FILE="$STATE_DIR/processed-volumes.txt"
 PENDING_FILE="$STATE_DIR/pending-dialogs.txt"
 PENDING_LOCK="$STATE_DIR/.pending.lock"
+## Volumes the dialog worker is encrypting right now, as "volumeID|workerPID"
+ENCRYPTING_MARKER="$STATE_DIR/encrypting"
 LEGACY_PROCESSED_FILES=("/var/tmp/diskencrypter_processed.txt" "/var/tmp/diskencrypter_processed.txt.tmp")
 COOLDOWN_SECONDS=30  # Don't prompt again for a volume within 30 seconds
 
@@ -717,8 +730,13 @@ readSettingsFile(){
     placeholderPassword=$( readSetting placeholderPassword "Enter password here" )
     secondTitlePasswordConfirm=$( readSetting secondTitlePasswordConfirm "Confirm the password" )
     placeholderPasswordConfirm=$( readSetting placeholderPasswordConfirm "Enter the same password again" )
-    hintContainsPasswordMessage=$( readSetting hintContainsPasswordMessage "The hint contained the password, so it was not saved. Anyone holding the disk can read its hint. The disk is still being encrypted, without a hint." )
-    passwordMismatchMessage=$( readSetting passwordMismatchMessage "The passwords did not match, so the disk was not encrypted. It stays read-only. Reconnect it to try again." )
+    hintContainsPasswordMessage=$( readSetting hintContainsPasswordMessage "### Hint not saved\n\nThe hint contained the password, and anyone holding the disk can read its hint. The disk is being encrypted without a hint." )
+    encryptionStartedMessage=$( readSetting encryptionStartedMessage "### Encryption started\n\n**{name}** is being encrypted in the background. You can keep using it while that finishes; a large disk can take a while." )
+    encryptionFailedMessage=$( readSetting encryptionFailedMessage "### Encryption didn't start\n\n**{name}** was not encrypted and is read-only again. Plug it back in to try again." )
+    conversionWorkingMessage=$( readSetting conversionWorkingMessage "### Converting to APFS\n\n**{name}** is being converted to APFS, keeping its files. Encryption starts as soon as this finishes. Don't unplug the disk." )
+    conversionFailedMessage=$( readSetting conversionFailedMessage "### Conversion didn't finish\n\n**{name}** could not be converted to APFS, so it was not encrypted. It is read-only again." )
+    workingButtonLabel=$( readSetting workingButtonLabel "Hide" )
+    passwordMismatchMessage=$( readSetting passwordMismatchMessage "### Passwords didn't match\n\nThe disk was not encrypted and stays read-only. Plug it back in to try again." )
     secondaryButtonLabelPassword=$( readSetting secondaryButtonLabelPassword "Keep Read-Only" )
     passwordRegex=$( readSetting passwordRegex "^.{8,}$" )
     passwordRegexErrorMessage=$( readSetting passwordRegexErrorMessage "The password must be at least 8 characters." )
@@ -733,9 +751,6 @@ readSettingsFile(){
     hintRegexErrorMessage=$( readSetting hintRegexErrorMessage "The provided hint does not meet the requirements, please use a hint that contains at least 6 characters" )
 
     ## Progress bar text
-    titleProgress=$( readSetting titleProgress "Disk Encryption Progress" )
-    subTitleProgress=$( readSetting subTitleProgress "Please wait while the external disk is being encrypted." )
-    mainButtonLabelProgress=$( readSetting mainButtonLabelProgress "Exit" )
 
     log_verbose "Settings loaded: notifyUser=$notifyUser, DRY_RUN=$DRY_RUN, LOG_LEVEL=$LOG_LEVEL"
 }
@@ -865,8 +880,7 @@ readPasswordFromDialog() {
     fi
     if [[ "$first" != "$second" ]]; then
         log_warn "Password and confirmation did not match; volume left read-only" >&2
-        runDialogAsUser --title "$title" --message "$passwordMismatchMessage" \
-            --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+        show_notice "$passwordMismatchMessage"
         return 0
     fi
     printf '%s' "$first"
@@ -897,7 +911,67 @@ build_disk_message() {
     else
         status="### $headingReadOnly"
     fi
-    printf '%s' "**\"$volumeName\"**  ·  $format  ·  $volumeID\n\n$status\n\n$body"
+    local waiting=""
+    if [[ "${DISKS_WAITING:-}" =~ ^[1-9][0-9]*$ ]]; then
+        if (( DISKS_WAITING == 1 )); then
+            waiting="\n\n*1 more disk is waiting after this one.*"
+        else
+            waiting="\n\n*$DISKS_WAITING more disks are waiting after this one.*"
+        fi
+    fi
+    printf '%s' "**\"$volumeName\"**  ·  $format  ·  $volumeID\n\n$status\n\n$body$waiting"
+}
+
+# Puts a volume name into a message's {name} placeholder.
+fill_name() {
+    printf '%s' "${1//\{name\}/\"$2\"}"
+}
+
+# A small message window with an OK button. It waits for OK, or closes by
+# itself after the given seconds (default 60).
+show_notice() {
+    runDialogAsUser --title "$title" --message "$1" --icon "$iconPath" \
+        --button1text "OK" --timer "${2:-60}" --hidetimerbar \
+        --width 620 --height 300 >/dev/null 2>&1
+}
+
+# A window shown while a slow step runs, with a moving progress bar. It does
+# not wait; stop_working_notice closes it. The unique command-file path only
+# identifies this window's process: nothing is ever written to it.
+start_working_notice() {
+    WORKING_TOKEN="/private/tmp/diskencrypter-working-$$-$RANDOM$RANDOM"
+    runDialogAsUser --title "$title" --message "$1" --icon "$iconPath" \
+        --progress --button1text "$workingButtonLabel" \
+        --commandfile "$WORKING_TOKEN" --timer 7200 --hidetimerbar \
+        --width 620 --height 320 >/dev/null 2>&1 &
+}
+
+stop_working_notice() {
+    [[ -n "$WORKING_TOKEN" ]] || return 0
+    /usr/bin/pkill -f -- "--commandfile $WORKING_TOKEN" 2>/dev/null
+    WORKING_TOKEN=""
+}
+
+# While the dialog worker encrypts a disk, the disk is briefly writable and
+# the remount starts a protection pass. The marker keeps that pass from
+# making it read-only in the middle of encryption.
+mark_encrypting() {
+    prepare_state_dir || return 0
+    printf '%s|%s\n' "$1" "$$" >> "$ENCRYPTING_MARKER"
+    /bin/chmod 600 "$ENCRYPTING_MARKER" 2>/dev/null
+}
+
+clear_encrypting() {
+    /bin/rm -f "$ENCRYPTING_MARKER" 2>/dev/null
+}
+
+is_being_encrypted() {
+    local vol pid
+    [[ -f "$ENCRYPTING_MARKER" && ! -L "$ENCRYPTING_MARKER" ]] || return 1
+    while IFS='|' read -r vol pid; do
+        [[ "$vol" == "$1" && "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null && return 0
+    done < "$ENCRYPTING_MARKER"
+    return 1
 }
 
 runDialogAsUser() {
@@ -1036,10 +1110,8 @@ retry_read_only_if_failed() {
     mountReadOnly "$vol" "$name"
     case $? in
         0) READONLY_FAILED=${READONLY_FAILED// $vol / } ;;
-        2) runDialogAsUser --title "$title" --message "**\"$name\"**\n\n$disconnectedMessage" \
-               --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 & ;;
-        *) runDialogAsUser --title "$title" --message "**\"$name\"**\n\n$stillWritableMessage" \
-               --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 & ;;
+        2) show_notice "$disconnectedMessage\n\n**\"$name\"**" & ;;
+        *) show_notice "$stillWritableMessage\n\n**\"$name\"**" & ;;
     esac
 }
 
@@ -1104,7 +1176,7 @@ processAPFSDisk() {
                 Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
                 if hint_contains_password "$Passphrase" "$Password"; then
                     log_warn "Password hint not used: it contained the password"
-                    runDialogAsUser --title "$title" --message "$hintContainsPasswordMessage" --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+                    show_notice "$hintContainsPasswordMessage"
                     Passphrase=""
                 fi
             fi
@@ -1118,13 +1190,9 @@ processAPFSDisk() {
 
         if [[ "$notifyUser" == "yes" ]] && [[ -f "$notificationApp" ]] && [[ -n "$Password" ]]; then
 
-            if [[ "$DRY_RUN" != "yes" ]]; then
-                # Include volume name in progress message
-                progressMessage="Encrypting volume: \"$volumeName\" ($VolumeID)\n\n$subTitleProgress"
-                runDialogAsUser --title "$titleProgress" --message "$progressMessage" --icon "$iconPath" --button1text "$mainButtonLabelProgress" --timer 60 --progresstext "Encrypting \"$volumeName\" ($VolumeID)..." &
-                dialogPID=$!
-                log_debug "Progress dialog PID: $dialogPID"
-            fi
+            # The disk is writable for a moment while it is encrypted; keep the
+            # protection pass from making it read-only in the middle of that.
+            mark_encrypting "$VolumeID"
 
             # Only this volume: unmountDisk would unmount its siblings too
             log_operation "diskutil unmount" "$VolumeID"
@@ -1171,16 +1239,10 @@ processAPFSDisk() {
                     fi
                 fi
 
-                # Show success dialog instead of just killing progress dialog
-                if [[ "$DRY_RUN" != "yes" ]]; then
-                    kill $dialogPID 2>/dev/null
-                    runDialogAsUser \
-                        --title "Encryption Complete" \
-                        --message "Volume \"$volumeName\" ($VolumeID) has been successfully encrypted.\n\nThe encryption process is running in the background and will complete shortly." \
-                        --icon "$iconPath" \
-                        --button1text "OK" \
-                        --timer 10
-                fi
+                clear_encrypting
+                # One notice. encryptVolume returns as soon as encryption has
+                # started; the rest happens in the background.
+                [[ "$DRY_RUN" != "yes" ]] && show_notice "$(fill_name "$encryptionStartedMessage" "$volumeName")"
 
                 # Track this encrypted volume for summary
                 track_encrypted_volume "$volumeName" "$VolumeID" "APFS"
@@ -1189,13 +1251,11 @@ processAPFSDisk() {
                 return 0
             else
                 log_error "Encryption failed for $VolumeID"
+                clear_encrypting
                 if [[ "$DRY_RUN" != "yes" ]]; then
-                    kill $dialogPID 2>/dev/null
-                    runDialogAsUser \
-                        --title "Encryption Failed" \
-                        --message "Failed to encrypt volume \"$volumeName\" ($VolumeID).\n\nPlease check the system logs for details." \
-                        --icon "$iconPath" \
-                        --button1text "OK"
+                    # It was mounted writable to be encrypted: protect it again
+                    mountReadOnly "$VolumeID" "$volumeName"
+                    show_notice "$(fill_name "$encryptionFailedMessage" "$volumeName")" 300
                 fi
                 return 1
             fi
@@ -1279,7 +1339,7 @@ processHFSDisk() {
                 Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
                 if hint_contains_password "$Passphrase" "$Password"; then
                     log_warn "Password hint not used: it contained the password"
-                    runDialogAsUser --title "$title" --message "$hintContainsPasswordMessage" --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+                    show_notice "$hintContainsPasswordMessage"
                     Passphrase=""
                 fi
             fi
@@ -1287,12 +1347,9 @@ processHFSDisk() {
 
         if [[ "$notifyUser" == "yes" ]] && [[ -f "$notificationApp" ]] && [[ -n "$Password" ]]; then
 
-            if [[ "$DRY_RUN" != "yes" ]]; then
-                # Include volume name in progress message
-                progressMessage="Converting and encrypting volume: \"$volumeName\" ($VolumeID)\n\n$subTitleProgress"
-                runDialogAsUser --title "$titleProgress" --message "$progressMessage" --icon "$iconPath" --button1text "$mainButtonLabelProgress" --timer 60 --progresstext "Converting and encrypting \"$volumeName\" ($VolumeID)..." &
-                dialogPID=$!
-            fi
+            mark_encrypting "$VolumeID"
+            # Conversion can take minutes: show a window with a moving bar
+            [[ "$DRY_RUN" != "yes" ]] && start_working_notice "$(fill_name "$conversionWorkingMessage" "$volumeName")"
 
             # Only this volume: unmountDisk would unmount its siblings too
             log_operation "diskutil unmount" "$VolumeID"
@@ -1318,10 +1375,13 @@ processHFSDisk() {
                     NewVolumeID="${NewDiskID}s1"
 
                     log_info "New APFS container: $NewDiskID, Volume: $NewVolumeID"
+                    mark_encrypting "$NewVolumeID"
                 else
                     convertSuccess=false
                 fi
             fi
+
+            stop_working_notice
 
             if [[ "$convertSuccess" == true ]]; then
                 log_operation "diskutil apfs encryptVolume" "$NewVolumeID -user disk"
@@ -1341,16 +1401,8 @@ processHFSDisk() {
                         fi
                     fi
 
-                    # Show success dialog instead of just killing progress dialog
-                    if [[ "$DRY_RUN" != "yes" ]]; then
-                        kill $dialogPID 2>/dev/null
-                        runDialogAsUser \
-                            --title "Encryption Complete" \
-                            --message "Volume \"$volumeName\" ($NewVolumeID) has been successfully converted to APFS and encrypted.\n\nThe encryption process is running in the background and will complete shortly." \
-                            --icon "$iconPath" \
-                            --button1text "OK" \
-                            --timer 10
-                    fi
+                    clear_encrypting
+                    [[ "$DRY_RUN" != "yes" ]] && show_notice "$(fill_name "$encryptionStartedMessage" "$volumeName")"
 
                     # Track this encrypted volume for summary
                     track_encrypted_volume "$volumeName" "$NewVolumeID" "HFS+ (Converted)"
@@ -1359,25 +1411,19 @@ processHFSDisk() {
                     return 0
                 else
                     log_error "Encryption failed for $NewVolumeID"
+                    clear_encrypting
                     if [[ "$DRY_RUN" != "yes" ]]; then
-                        kill $dialogPID 2>/dev/null
-                        runDialogAsUser \
-                            --title "Encryption Failed" \
-                            --message "Failed to encrypt volume \"$volumeName\" ($NewVolumeID).\n\nPlease check the system logs for details." \
-                            --icon "$iconPath" \
-                            --button1text "OK"
+                        mountReadOnly "$NewVolumeID" "$volumeName"
+                        show_notice "$(fill_name "$encryptionFailedMessage" "$volumeName")" 300
                     fi
                     return 1
                 fi
             else
                 log_error "APFS conversion failed"
+                clear_encrypting
                 if [[ "$DRY_RUN" != "yes" ]]; then
-                    kill $dialogPID 2>/dev/null
-                    runDialogAsUser \
-                        --title "Conversion Failed" \
-                        --message "Failed to convert volume \"$volumeName\" ($VolumeID) to APFS.\n\nPlease check the system logs for details." \
-                        --icon "$iconPath" \
-                        --button1text "OK"
+                    mountReadOnly "$VolumeID" "$volumeName"
+                    show_notice "$(fill_name "$conversionFailedMessage" "$volumeName")" 300
                 fi
                 return 1
             fi
@@ -1599,6 +1645,9 @@ handle_pending_entry() {
     log_info "========================================="
     log_info "Dialog for \"$volName\" ($volumeID) [$volType]"
     log_info "========================================="
+    # Shown in the dialog, so the user knows another disk is queued
+    DISKS_WAITING=$(pending_count)
+    clear_encrypting
     # A subshell, so an error that ends one disk's handling ends only that one
     (
         case "$volType" in
@@ -1607,6 +1656,8 @@ handle_pending_entry() {
             NonEncryptable) processNonEncryptableDisk "$diskID" "$volumeID" "$volName" ;;
         esac
     )
+    clear_encrypting
+    stop_working_notice
 }
 
 run_dialog_worker() {
@@ -1643,7 +1694,8 @@ run_dialog_worker() {
         done < "$WORKER_SUMMARY_FILE"
         /bin/rm -f "$WORKER_SUMMARY_FILE"
     fi
-    [[ ${#ENCRYPTED_VOLUMES[@]} -gt 0 ]] && show_encryption_summary
+    # Each disk already had its own notice; a summary only helps for several
+    [[ ${#ENCRYPTED_VOLUMES[@]} -gt 1 ]] && show_encryption_summary
     log_info "Dialog worker finished"
 }
 
@@ -1675,7 +1727,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.10 (Hardened enforcement)"
+    log_info "Version: 2.4.11 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
@@ -1840,6 +1892,11 @@ main() {
                         if [[ "$volumeFileVaultLine" == "No" ]]; then
                             log_info "Found unencrypted APFS volume: $VolumeID ($volumeName)"
 
+                            if is_being_encrypted "$VolumeID"; then
+                                log_info "Volume $VolumeID ($volumeName) is being encrypted right now; leaving it alone"
+                                continue
+                            fi
+
                             if is_volume_write_exception_active "$VolumeID"; then
                                 continue
                             fi
@@ -1913,6 +1970,11 @@ main() {
 
                 log_info "Found unencrypted HFS+ volume: $VolumeID ($volumeName)"
 
+                if is_being_encrypted "$VolumeID"; then
+                    log_info "Volume $VolumeID ($volumeName) is being encrypted right now; leaving it alone"
+                    continue
+                fi
+
                 if is_volume_write_exception_active "$VolumeID"; then
                     continue
                 fi
@@ -1974,6 +2036,11 @@ main() {
 
                 log_info "Found non-encryptable volume: $VolumeID ($volumeName)"
 
+                if is_being_encrypted "$VolumeID"; then
+                    log_info "Volume $VolumeID ($volumeName) is being encrypted right now; leaving it alone"
+                    continue
+                fi
+
                 if is_volume_write_exception_active "$VolumeID"; then
                     continue
                 fi
@@ -2023,8 +2090,7 @@ main() {
         for name in "${DISCONNECTED_VOLUMES[@]}"; do
             disconnectedList+="**\"$name\"**  "
         done
-        runDialogAsUser --title "$title" --message "$disconnectedList\n\n$disconnectedMessage" \
-            --icon "$iconPath" --button1text "OK" >/dev/null 2>&1 &
+        show_notice "$disconnectedMessage\n\n$disconnectedList" &
     fi
 
     # Queue a dialog for each protected volume. The dialog worker shows them
@@ -2051,8 +2117,12 @@ main() {
     fi
 
     # Anything mounted while this pass ran gets a pass of its own.
-    if [[ "$(ls -1 /Volumes 2>/dev/null)" != "$volumesAtStart" ]] && [[ "${DE_RESCAN:-0}" -lt 3 ]]; then
-        log_info "Volumes changed during this pass; scanning again"
+    # Only additions count: this pass's own unmounts and remounts would
+    # otherwise trigger a pointless second pass.
+    local newVolumes
+    newVolumes=$(/usr/bin/comm -13 <(printf '%s\n' "$volumesAtStart" | sort) <(ls -1 /Volumes 2>/dev/null | sort))
+    if [[ -n "$newVolumes" ]] && [[ "${DE_RESCAN:-0}" -lt 3 ]]; then
+        log_info "A volume appeared during this pass; scanning again"
         release_lock
         export DE_RESCAN=$(( ${DE_RESCAN:-0} + 1 ))
         exec /bin/bash "$SCRIPT_PATH" ${DRY_RUN_CLI:+--dry-run} ${LOG_LEVEL_CLI:+--log-level "$LOG_LEVEL_CLI"}

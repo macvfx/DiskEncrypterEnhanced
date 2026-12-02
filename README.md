@@ -1,8 +1,17 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.10 (test build, not released)
+- **Version:** 2.4.11 (test build, not released)
 - **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.11
+- **FIXED:** Encrypting a disk showed up to three windows with countdown bars ("Encrypting…", "Encryption Complete", "Encryption Summary"). The bars were timers, not progress, and the first window often stayed open because the wrong process was stopped. "Encryption Complete" also said the disk was encrypted when encryption had only started. There is now one notice, "Encryption started", and the summary appears only when more than one disk was encrypted.
+- **ADDED:** HFS+ disks show a "Converting to APFS" window with a moving bar while conversion runs, which can take minutes. It closes when conversion ends.
+- **FIXED:** While a disk was briefly writable during encryption, the protection pass that the remount triggered could make it read-only again mid-step. The disk is now marked while it is being encrypted and the protection pass leaves it alone.
+- **FIXED:** If encryption or conversion failed, the disk was left writable. It is now made read-only again.
+- **CHANGED:** Short messages (hint not saved, passwords didn't match, encryption started or failed, disk unmounted) are compact windows with a heading. Queued dialogs say how many more disks are waiting.
+- **CHANGED:** A protection pass scans again only when a new volume appeared while it ran, not after its own remounts.
+- **REMOVED:** The `titleProgress`, `subTitleProgress` and `mainButtonLabelProgress` settings, used only by the removed progress window. New settings: `encryptionStartedMessage`, `encryptionFailedMessage`, `conversionWorkingMessage`, `conversionFailedMessage`, `workingButtonLabel`. Messages can contain `{name}`, replaced with the disk's name.
 
 ## What's New in 2.4.10
 - **FIXED:** In 2.4.9 the dialog process never started when the script ran as a LaunchDaemon, so disks were made read-only but no dialog appeared. It was started with `nohup`, which in a system daemon exits with "can't detach from console" without running anything. It is now started as a plain background process.
@@ -367,6 +376,10 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 - swiftDialog, deployed by your MDM (automatic download is off by default)
 
 ## Version History
+
+### v2.4.11 - December 2, 2026 (test build)
+- **FIXED:** One "Encryption started" notice instead of three countdown windows; real progress window for HFS+ conversion.
+- **FIXED:** Disk no longer made read-only mid-encryption; failed encryption leaves it read-only, not writable.
 
 ### v2.4.10 - December 2, 2026 (test build)
 - **FIXED:** Dialogs never appeared in 2.4.9: the dialog process failed to start under launchd.
