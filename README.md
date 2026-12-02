@@ -1,8 +1,11 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.9 (test build, not released)
+- **Version:** 2.4.10 (test build, not released)
 - **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.10
+- **FIXED:** In 2.4.9 the dialog process never started when the script ran as a LaunchDaemon, so disks were made read-only but no dialog appeared. It was started with `nohup`, which in a system daemon exits with "can't detach from console" without running anything. It is now started as a plain background process.
 
 ## What's New in 2.4.9
 - **SECURITY:** The encryption password is passed to `diskutil` on standard input (`-stdinpassphrase`) instead of as a command argument, so it never appears in the list of running processes.
@@ -364,6 +367,9 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 - swiftDialog, deployed by your MDM (automatic download is off by default)
 
 ## Version History
+
+### v2.4.10 - December 2, 2026 (test build)
+- **FIXED:** Dialogs never appeared in 2.4.9: the dialog process failed to start under launchd.
 
 ### v2.4.9 - December 2, 2026 (test build)
 - **SECURITY:** Password passed to `diskutil` on standard input, never as an argument.

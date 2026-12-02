@@ -210,5 +210,10 @@ release_lock
 check "release_lock leaves another process's lock alone" "$([[ -d $lock ]] && echo kept || echo removed)" "kept"
 kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
 
+# 14. The dialog worker is never started with nohup, which fails in a system
+#     LaunchDaemon ("can't detach from console") without running anything.
+check "no nohup outside comments" "$(grep -cE '^[[:space:]]*[^#[:space:]].*\bnohup\b' "$script")" "0"
+check "worker started as a background process" "$(grep -cE '^[[:space:]]*/bin/bash "\$SCRIPT_PATH" --dialogs' "$script")" "1"
+
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

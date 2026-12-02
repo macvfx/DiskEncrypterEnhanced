@@ -72,6 +72,9 @@
 #                     - LaunchDaemon: AbandonProcessGroup, and StartInterval 900 as
 #                       a safety-net protection pass
 #                     - Routine "skipping" lines are verbose-only
+# v2.4.10 - 12/02/2026 - The dialog worker never started under launchd: nohup
+#                       exits with "can't detach from console" in a system
+#                       daemon. Started as a plain background process instead
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -1562,7 +1565,10 @@ start_dialog_worker() {
         return 0
     fi
     log_info "Starting dialog worker"
-    nohup /bin/bash "$SCRIPT_PATH" --dialogs ${DRY_RUN_CLI:+--dry-run} \
+    # A plain background process, not nohup: under a system LaunchDaemon there
+    # is no console session, and nohup exits with "can't detach from console"
+    # without running anything. AbandonProcessGroup keeps this one alive.
+    /bin/bash "$SCRIPT_PATH" --dialogs ${DRY_RUN_CLI:+--dry-run} \
         ${LOG_LEVEL_CLI:+--log-level "$LOG_LEVEL_CLI"} </dev/null &
     disown 2>/dev/null
 }
@@ -1669,7 +1675,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.9 (Hardened enforcement)"
+    log_info "Version: 2.4.10 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
