@@ -12,8 +12,9 @@ YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
 
 # Configuration
-# The installer package installs com.custom.diskencrypter; install_launchdaemon.sh
-# installs com.custom.diskencrypter.volumewatcher. Remove whichever is present.
+# The installer package installs com.custom.diskencrypter; the old manual
+# installer (removed in 2.4.11) used com.custom.diskencrypter.volumewatcher.
+# Remove whichever is present.
 LABELS=("com.custom.diskencrypter" "com.custom.diskencrypter.volumewatcher")
 PKG_ID="com.custom.diskencrypter"
 INSTALL_DIR="/Library/Application Support/Custom"

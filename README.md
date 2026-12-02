@@ -11,6 +11,7 @@
 - **FIXED:** If encryption or conversion failed, the disk was left writable. It is now made read-only again.
 - **CHANGED:** Short messages (hint not saved, passwords didn't match, encryption started or failed, disk unmounted) are compact windows with a heading. Queued dialogs say how many more disks are waiting.
 - **CHANGED:** A protection pass scans again only when a new volume appeared while it ran, not after its own remounts.
+- **REMOVED:** The old erase-capable v2.3 script (`DiskEncrypter_Enhanced.sh`) and the manual installer (`install_launchdaemon.sh`, `com.custom.diskencrypter.volumewatcher.plist`). They installed outdated code with known security issues. Use the installer package, which also removes the old manual install's LaunchDaemon.
 - **REMOVED:** The `titleProgress`, `subTitleProgress` and `mainButtonLabelProgress` settings, used only by the removed progress window. New settings: `encryptionStartedMessage`, `encryptionFailedMessage`, `conversionWorkingMessage`, `conversionFailedMessage`, `workingButtonLabel`. Messages can contain `{name}`, replaced with the disk's name.
 
 ## What's New in 2.4.10
@@ -81,7 +82,7 @@
 ## What's New in v2.3
 
 - **Changed:** Auto-mount unencrypted disks as read-only before prompting user
-- Use "DiskEncrypter_Enhanced.sh" v.2.3 to if installing manually for the "EraseEncrypt" option
+- Use "DiskEncrypter_Enhanced.sh" v.2.3 to if installing manually for the "EraseEncrypt" option (that script and the manual installer were removed in 2.4.11)
 - Updated dialog options: "Keep Read-Only", "Eject", "Encrypt"
 - Improved user workflow with safer default (read-only mount)
 - Scans for Internal SD card slot volumes
@@ -90,19 +91,20 @@
 
 - **Fixed:** Read-only mount re-prompt issue - volumes mounted as read-only or unmounted are now automatically skipped during scanning, preventing repeated prompts when new volumes appear
 
-## Package Contents
-
-This package contains all files needed to deploy the DiskEncrypter solution:
+## Repository Contents
 
 ```
-DiskEncryption2.0/
-├── DiskEncrypter_Enhanced.sh                          # Main encryption script
-├── com.custom.diskencrypter.volumewatcher.plist      # LaunchDaemon configuration (script install)
-├── com.custom.diskencrypter.plist                    # Settings/preferences (example)
-├── install_launchdaemon.sh                           # Installation script
-├── uninstall_launchdaemon.sh                         # Uninstallation script
-└── README.md                                         # This file
+DiskEncrypterEnhanced/
+├── DiskEncrypter_Enhanced-NO-ERASE.sh     # Enforcement script (installed as DiskEncrypter_Enhanced.sh)
+├── com.custom.diskencrypter.plist         # Example managed-preferences settings
+├── packaging/                             # Installer package: LaunchDaemon, pre/postinstall, build script
+├── tests/                                 # Shell tests (run: /bin/bash tests/test-enforcement-state.sh)
+├── uninstall_launchdaemon.sh              # Removes the daemon, script and receipt
+├── RELEASE-NOTES-2.4.11.md                # Notes for the current release
+└── Disk Encrypter Access/                 # Optional exception app and helper
 ```
+
+The old erase-capable v2.3 script (`DiskEncrypter_Enhanced.sh`) and the manual installer (`install_launchdaemon.sh` with `com.custom.diskencrypter.volumewatcher.plist`) were removed in 2.4.11. They installed outdated code with known security issues. Install with the package instead; it also removes the old manual install's LaunchDaemon if it finds one.
 
 The repository also includes [Disk Encrypter Access](Disk%20Encrypter%20Access/README.md), a SwiftUI administrator tool for one-volume, audited, time-limited writing exceptions. Its signed privileged-helper workflow is separate from the shell-only installation steps below.
 
@@ -112,47 +114,34 @@ DiskEncrypter and Disk Encrypter Access share the protected exception-state cont
 
 | Component | Release tags | Current release | Purpose |
 |---|---|---|---|
-| DiskEncrypter installer | `2.4.6`, `2.4.7`, … | [`2.4.6`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.6) | Installs the enforcement script and LaunchDaemon. |
+| DiskEncrypter installer | `2.4.6`, `2.4.11`, … | [`2.4.11`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.11) | Installs the enforcement script and LaunchDaemon. |
 | Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | `access-v0.1.0` | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
 
 Install DiskEncrypter before using the Access app. The Access app does not replace or globally unload the enforcement daemon.
 
 ## Quick Start Installation
 
-There are two ways to install. They set up the same daemon under **different LaunchDaemon labels** — use one, not both:
+Install with the installer package from [Releases](https://github.com/macvfx/DiskEncrypterEnhanced/releases). It installs LaunchDaemon `com.custom.diskencrypter` (`/Library/LaunchDaemons/com.custom.diskencrypter.plist`).
 
-| Install method | LaunchDaemon label | Plist |
-|---|---|---|
-| Installer package from [Releases](https://github.com/macvfx/DiskEncrypterEnhanced/releases) | `com.custom.diskencrypter` | `/Library/LaunchDaemons/com.custom.diskencrypter.plist` |
-| `install_launchdaemon.sh` (steps below) | `com.custom.diskencrypter.volumewatcher` | `/Library/LaunchDaemons/com.custom.diskencrypter.volumewatcher.plist` |
-
-The installer package also installs the settings file. To see which label a Mac has:
+Macs set up with the old manual installer have LaunchDaemon `com.custom.diskencrypter.volumewatcher` instead. The package stops and removes that job when it installs. To see which a Mac has:
 
 ```bash
 ls /Library/LaunchDaemons/ | grep diskencrypter
 ```
 
-### 1. Copy Settings File (Optional but Recommended)
+### 1. Settings (optional)
+
+Deploy settings as a configuration profile for the preference domain `com.custom.diskencrypter`; `com.custom.diskencrypter.plist` in this repository is an example. Without a profile the built-in defaults are used. Deploy swiftDialog with your MDM as well: automatic download is off by default.
+
+### 2. Install the package
+
+Check the package's SHA-256 against the release notes, then install it with your MDM (Munki, SimpleMDM) or locally:
 
 ```bash
-sudo mkdir -p "/Library/Managed Preferences"
-sudo cp com.custom.diskencrypter.plist "/Library/Managed Preferences/"
-sudo chmod 644 "/Library/Managed Preferences/com.custom.diskencrypter.plist"
-sudo chown root:wheel "/Library/Managed Preferences/com.custom.diskencrypter.plist"
+sudo installer -pkg DiskEncrypter_Enhanced_v2.4.11.pkg -target /
 ```
 
-### 2. Install the LaunchDaemon
-
-```bash
-sudo bash install_launchdaemon.sh
-```
-
-The installer will:
-- Copy the script to `/Library/Application Support/Custom/`
-- Install the LaunchDaemon plist to `/Library/LaunchDaemons/`
-- Set correct permissions
-- Create log files
-- Load and start the daemon
+The package installs the script and LaunchDaemon, removes an old manual install's job, clears a disabled override, starts the daemon and confirms it is running the installed script. It defers while a Disk Encrypter Access exception is active.
 
 ### 3. Verify Installation
 
@@ -160,7 +149,7 @@ The installer will:
 sudo launchctl list | grep diskencrypter
 ```
 
-You should see `com.custom.diskencrypter.volumewatcher` (script install) or `com.custom.diskencrypter` (installer package). Use `sudo` — without it, `launchctl list` doesn't show system daemons.
+You should see `com.custom.diskencrypter`. If you see `com.custom.diskencrypter.volumewatcher`, the Mac still has the old manual install; install the package to replace it. Use `sudo` — without it, `launchctl list` doesn't show system daemons.
 
 ### 4. Monitor Logs
 
@@ -252,7 +241,7 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 sudo bash uninstall_launchdaemon.sh
 ```
 
-Works for both the installer package and the script install. This will:
+Works for both the installer package and the old manual install. This will:
 - Unload the LaunchDaemon (either label) and clear any disabled flag
 - Remove the LaunchDaemon plist(s), the installed script and the package receipt
 - Archive log files to `~/diskencrypter_logs_<timestamp>/`
@@ -268,7 +257,7 @@ sudo launchctl list | grep diskencrypter
 
 ### Manual daemon control
 
-These use the installer package label, `com.custom.diskencrypter`. For a script install, use `com.custom.diskencrypter.volumewatcher` and its plist instead.
+These use the installer package label, `com.custom.diskencrypter`. For the old manual install, use `com.custom.diskencrypter.volumewatcher` and its plist instead.
 
 ```bash
 # Status ("Could not find service" = not loaded)
@@ -328,9 +317,9 @@ sudo launchctl print system/com.custom.diskencrypter
 
 The final command should print the loaded service. Because the plist uses `RunAtLoad`, restarting DiskEncrypter immediately scans all mounted volumes.
 
-For an installation made with `install_launchdaemon.sh`, substitute these values throughout the stop, status and start commands:
+For a Mac still on the old manual install (removed in 2.4.11), substitute these values throughout the stop, status and start commands, or better, install the package:
 
-| Setting | Installer package | Script install |
+| Setting | Installer package | Old manual install |
 |---|---|---|
 | LaunchDaemon label | `com.custom.diskencrypter` | `com.custom.diskencrypter.volumewatcher` |
 | LaunchDaemon plist | `/Library/LaunchDaemons/com.custom.diskencrypter.plist` | `/Library/LaunchDaemons/com.custom.diskencrypter.volumewatcher.plist` |
@@ -361,7 +350,7 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 |-----------|----------|
 | Script | `/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh` |
 | LaunchDaemon (installer package) | `/Library/LaunchDaemons/com.custom.diskencrypter.plist` |
-| LaunchDaemon (script install) | `/Library/LaunchDaemons/com.custom.diskencrypter.volumewatcher.plist` |
+| LaunchDaemon (old manual install, removed in 2.4.11) | `/Library/LaunchDaemons/com.custom.diskencrypter.volumewatcher.plist` |
 | Settings | `/Library/Managed Preferences/com.custom.diskencrypter.plist` |
 | Main Log | `/var/log/diskencrypter.log` |
 | Error Log | `/var/log/diskencrypter_error.log` |

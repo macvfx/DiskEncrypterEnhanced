@@ -38,6 +38,10 @@ This release fixes security issues in 2.4.6 and makes protection independent of 
 - The installer waits for the old daemon to stop, retries the start, removes the legacy `volumewatcher` job, clears a disabled override, and reports success only after confirming the daemon runs the installed script.
 - Warnings and errors appear in the main log as well as the error log. Routine "skipping" lines are verbose-only.
 
+## Removed from the repository
+
+The old erase-capable v2.3 script (`DiskEncrypter_Enhanced.sh`) and the manual installer (`install_launchdaemon.sh` with `com.custom.diskencrypter.volumewatcher.plist`). They installed outdated code with known security issues. Install with the package; it removes the old manual install's LaunchDaemon if present. `uninstall_launchdaemon.sh` remains and handles both.
+
 ## Settings
 
 New: `forceUnmountOnFailure`, `dialogTimeoutSeconds`, `iconPathNonEncryptable`, `headingReadOnly`, `headingReadOnlyFailed`, `noteReadOnlyFailed`, `disconnectedMessage`, `stillWritableMessage`, `secondTitlePasswordConfirm`, `placeholderPasswordConfirm`, `passwordMismatchMessage`, `hintContainsPasswordMessage`, `encryptionStartedMessage`, `encryptionFailedMessage`, `conversionWorkingMessage`, `conversionFailedMessage`, `workingButtonLabel`. Messages can contain `{name}` for the disk's name.
