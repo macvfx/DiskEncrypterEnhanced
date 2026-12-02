@@ -26,6 +26,18 @@
 #                     - Updated hint error message for clarity
 # v2.4.6 - 10/29/2026 - Added protected, time-limited UUID exceptions for
 #                     - Disk Encrypter Access without unloading global protection
+# v2.4.7 - 12/02/2026 - Security hardening
+#                     - Cooldown state moved from /var/tmp to root-only
+#                       /var/db/DiskEncrypter; entries validated before use
+#                     - Volumes are made read-only before the cooldown check;
+#                       cooldown is keyed by Volume UUID and only suppresses dialogs
+#                     - Read-only step unmounts one volume, not the whole disk,
+#                       checks each result and reads the mount state back
+#                     - Enforces with no console user (login window, boot, logout)
+#                     - Password read from swiftDialog JSON output with a
+#                       confirmation field; " : " in a password no longer truncates it
+#                     - swiftDialog download off by default; fallback uses a
+#                       private temp dir and checks every step
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -33,9 +45,17 @@ settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
 ## Lock file to prevent concurrent runs
 LOCK_FILE="/var/run/diskencrypter.lock"
 
-## Processed volumes tracking (to avoid re-processing within cooldown period)
-PROCESSED_VOLUMES_FILE="/var/tmp/diskencrypter_processed.txt"
-COOLDOWN_SECONDS=30  # Don't re-process a volume within 30 seconds
+## Processed volumes tracking (avoids showing the same dialog twice within the cooldown)
+STATE_DIR="/var/db/DiskEncrypter"
+PROCESSED_VOLUMES_FILE="$STATE_DIR/processed-volumes.txt"
+LEGACY_PROCESSED_FILES=("/var/tmp/diskencrypter_processed.txt" "/var/tmp/diskencrypter_processed.txt.tmp")
+COOLDOWN_SECONDS=30  # Don't prompt again for a volume within 30 seconds
+
+## Set when no console user is logged in: enforce read-only, skip dialogs
+NO_CONSOLE_USER="no"
+
+## Enforcement failures are recorded here for inventory and support
+ENFORCEMENT_STATUS_FILE="$STATE_DIR/last-enforcement-failure.txt"
 
 ###########################################
 ########## LOCK FILE FUNCTIONS ############
@@ -77,20 +97,90 @@ release_lock() {
 ######### PROCESSED VOLUMES TRACKING ######
 ###########################################
 
+# Cooldown state is root-only. It was previously kept in /var/tmp, which any
+# local user can write to; nothing read from this file is trusted until it has
+# been validated, and it never decides whether a volume is made read-only.
+
+remove_legacy_tracking_files() {
+    local legacy
+    for legacy in "${LEGACY_PROCESSED_FILES[@]}"; do
+        if [[ -L "$legacy" || -f "$legacy" ]]; then
+            /bin/rm -f "$legacy" 2>/dev/null && log_debug "Removed legacy tracking file $legacy"
+        fi
+    done
+}
+
+prepare_state_dir() {
+    if [[ -L "$STATE_DIR" ]]; then
+        log_error "State directory $STATE_DIR is a symlink; refusing to use it"
+        return 1
+    fi
+    if [[ ! -d "$STATE_DIR" ]]; then
+        /bin/mkdir -m 700 "$STATE_DIR" 2>/dev/null || return 1
+    fi
+    [[ $EUID -eq 0 ]] && /usr/sbin/chown 0:0 "$STATE_DIR" 2>/dev/null
+    /bin/chmod 700 "$STATE_DIR" 2>/dev/null
+
+    local info owner mode
+    info=$(/usr/bin/stat -f '%u %Lp' "$STATE_DIR" 2>/dev/null) || return 1
+    owner=${info%% *}
+    mode=${info##* }
+    if [[ "$owner" != "$EUID" ]] || [[ ! "$mode" =~ ^[0-7]{3,4}$ ]] || (( (8#$mode & 8#077) != 0 )); then
+        log_error "State directory $STATE_DIR has unsafe ownership or permissions ($info)"
+        return 1
+    fi
+    return 0
+}
+
+# Prints the cooldown key for a BSD identifier: the Volume UUID when diskutil
+# reports one, otherwise "bsd:<identifier>". BSD identifiers are reused when a
+# disk is reconnected, so the UUID is preferred.
+volume_tracking_key() {
+    local bsd=$1 uuid
+    uuid=$(diskutil info -plist "$bsd" 2>/dev/null | /usr/bin/plutil -extract VolumeUUID raw -o - - 2>/dev/null)
+    if [[ "$uuid" =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+        echo "$uuid" | /usr/bin/tr '[:lower:]' '[:upper:]'
+    elif [[ "$bsd" =~ ^disk[0-9]+(s[0-9]+)*$ ]]; then
+        echo "bsd:$bsd"
+    fi
+}
+
+# A tracking entry is "<key>|<epoch seconds>". Both fields are checked with a
+# regular expression before any arithmetic: bash evaluates arithmetic operands
+# as expressions, so an unchecked field could run commands.
+valid_tracking_entry() {
+    local key=$1 timestamp=$2 now=$3
+    [[ "$key" =~ ^(bsd:disk[0-9]+(s[0-9]+)*|[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12})$ ]] || return 1
+    [[ "$timestamp" =~ ^[0-9]{1,12}$ ]] || return 1
+    (( 10#$timestamp <= now )) || return 1
+    return 0
+}
+
+tracking_file_is_trusted() {
+    [[ -f "$PROCESSED_VOLUMES_FILE" && ! -L "$PROCESSED_VOLUMES_FILE" ]] || return 1
+    local info
+    info=$(/usr/bin/stat -f '%u %Lp' "$PROCESSED_VOLUMES_FILE" 2>/dev/null) || return 1
+    [[ "${info%% *}" == "$EUID" ]] || return 1
+    [[ "${info##* }" == "600" ]] || return 1
+    return 0
+}
+
+# Returns 0 when the volume was handled within the cooldown. Used only to avoid
+# showing the same dialog twice; callers must already have made the volume
+# read-only before asking.
 is_recently_processed() {
-    local volumeID=$1
+    local volumeID=$1 key now vol timestamp age
+    tracking_file_is_trusted || return 1
+    key=$(volume_tracking_key "$volumeID")
+    [[ -n "$key" ]] || return 1
+    now=$(date +%s)
 
-    [[ ! -f "$PROCESSED_VOLUMES_FILE" ]] && return 1
-
-    local now=$(date +%s)
-    local found=false
-
-    # Read existing entries and check if volume was recently processed
     while IFS='|' read -r vol timestamp; do
-        if [[ "$vol" == "$volumeID" ]]; then
-            local age=$((now - timestamp))
-            if [[ $age -lt $COOLDOWN_SECONDS ]]; then
-                log_info "Volume $volumeID was processed ${age}s ago (within ${COOLDOWN_SECONDS}s cooldown), skipping"
+        valid_tracking_entry "$vol" "$timestamp" "$now" || continue
+        if [[ "$vol" == "$key" ]]; then
+            age=$(( now - 10#$timestamp ))
+            if (( age < COOLDOWN_SECONDS )); then
+                log_info "Volume $volumeID was handled ${age}s ago (within ${COOLDOWN_SECONDS}s cooldown), not prompting again"
                 return 0
             fi
         fi
@@ -100,32 +190,34 @@ is_recently_processed() {
 }
 
 mark_as_processed() {
-    local volumeID=$1
-    local now=$(date +%s)
+    local volumeID=$1 key now vol timestamp temp_file
+    key=$(volume_tracking_key "$volumeID")
+    [[ -n "$key" ]] || return 0
+    prepare_state_dir || return 0
+    now=$(date +%s)
 
-    # Create temp file with old entries (excluding expired ones and current volume)
-    local temp_file="${PROCESSED_VOLUMES_FILE}.tmp"
-    : > "$temp_file"
+    temp_file=$(/usr/bin/mktemp "$STATE_DIR/.processed-volumes.XXXXXX") || return 0
+    /bin/chmod 600 "$temp_file"
 
-    if [[ -f "$PROCESSED_VOLUMES_FILE" ]]; then
+    if tracking_file_is_trusted; then
         while IFS='|' read -r vol timestamp; do
-            local age=$((now - timestamp))
-            # Keep entries that are not expired and not the current volume
-            if [[ $age -lt $COOLDOWN_SECONDS ]] && [[ "$vol" != "$volumeID" ]]; then
-                echo "$vol|$timestamp" >> "$temp_file"
-            fi
+            valid_tracking_entry "$vol" "$timestamp" "$now" || continue
+            [[ "$vol" == "$key" ]] && continue
+            (( now - 10#$timestamp < COOLDOWN_SECONDS )) || continue
+            printf '%s|%s\n' "$vol" "$timestamp" >> "$temp_file"
         done < "$PROCESSED_VOLUMES_FILE"
     fi
 
-    # Add current volume
-    echo "$volumeID|$now" >> "$temp_file"
+    printf '%s|%s\n' "$key" "$now" >> "$temp_file"
+    if ! /bin/mv -f "$temp_file" "$PROCESSED_VOLUMES_FILE"; then
+        /bin/rm -f "$temp_file"
+        log_warn "Could not update cooldown state for $volumeID"
+        return 0
+    fi
 
-    # Replace old file
-    mv "$temp_file" "$PROCESSED_VOLUMES_FILE"
-    chmod 644 "$PROCESSED_VOLUMES_FILE" 2>/dev/null
-
-    log_debug "Marked $volumeID as processed at $now"
+    log_debug "Marked $volumeID ($key) as processed at $now"
 }
+
 
 ###########################################
 ########## COMMAND LINE ARGUMENTS #########
@@ -383,7 +475,7 @@ readSettingsFile(){
     ## USER NOTIFICATION SETTINGS
     notifyUser=$( readSetting notifyUser "yes" )
     notifyUserHint=$( readSetting notifyUserHint "yes" )
-    downloadSwiftDialog=$( readSetting downloadSwiftDialog "yes" )
+    downloadSwiftDialog=$( readSetting downloadSwiftDialog "no" )
     notificationApp=$( readSetting notificationApp "/usr/local/bin/dialog" )
 
     ## swiftDialog Customization
@@ -410,6 +502,9 @@ readSettingsFile(){
     ## Password text and REGEX requirements
     secondTitlePassword=$( readSetting secondTitlePassword "Enter the password you want to use to encrypt the removable media" )
     placeholderPassword=$( readSetting placeholderPassword "Enter password here" )
+    secondTitlePasswordConfirm=$( readSetting secondTitlePasswordConfirm "Confirm the password" )
+    placeholderPasswordConfirm=$( readSetting placeholderPasswordConfirm "Enter the same password again" )
+    passwordMismatchMessage=$( readSetting passwordMismatchMessage "The passwords did not match, so the disk was not encrypted. It stays read-only. Reconnect it to try again." )
     secondaryButtonLabelPassword=$( readSetting secondaryButtonLabelPassword "Keep Read-Only" )
     passwordRegex=$( readSetting passwordRegex "^.{4,}$" )
     passwordRegexErrorMessage=$( readSetting passwordRegexErrorMessage "The provided password does not meet the requirements, please use at least 4 characters" )
@@ -454,54 +549,113 @@ checkFullDiskAccess() {
 }
 
 installSwiftDialog() {
+    # swiftDialog is normally deployed and managed by MDM. Downloading it here is
+    # off by default (downloadSwiftDialog=no) and kept only as a fallback.
     if [[ "$downloadSwiftDialog" == "yes" ]] && [[ ! -f "$notificationApp" ]]; then
 
         log_info "swiftDialog not installed, downloading and installing"
 
-        expectedDialogTeamID="PWA5E9TQ59"
+        local expectedDialogTeamID="PWA5E9TQ59"
+        local workDir pkgPath LOCATION teamID assessment
 
         log_verbose "Fetching latest swiftDialog release URL"
-        LOCATION=$(/usr/bin/curl -s https://api.github.com/repos/bartreardon/swiftDialog/releases/latest | grep browser_download_url | grep .pkg | grep -v debug | awk '{ print $2 }' | sed 's/,$//' | sed 's/"//g')
+        LOCATION=$(/usr/bin/curl --fail --silent --show-error --location --proto-redir '=https' --proto '=https' --max-time 30 \
+            https://api.github.com/repos/bartreardon/swiftDialog/releases/latest \
+            | grep browser_download_url | grep '\.pkg' | grep -v debug | awk '{ print $2 }' | sed 's/,$//' | sed 's/"//g' | head -1)
 
-        if [[ -z "$LOCATION" ]]; then
-            log_error "Failed to get swiftDialog download URL"
+        if [[ ! "$LOCATION" =~ ^https://github\.com/(bartreardon|swiftDialog)/swiftDialog/releases/download/[^[:space:]]+\.pkg$ ]]; then
+            log_error "Failed to get a valid swiftDialog download URL"
             return 1
         fi
 
         log_debug "Download URL: $LOCATION"
 
         if [[ "$DRY_RUN" == "yes" ]]; then
-            log_operation "curl" "-L $LOCATION -o /tmp/swiftDialog.pkg"
-            log_operation "installer" "-pkg /tmp/swiftDialog.pkg -target /"
+            log_operation "curl" "--fail --proto =https -L $LOCATION -o <private temp dir>/swiftDialog.pkg"
+            log_operation "installer" "-pkg <private temp dir>/swiftDialog.pkg -target /"
             return 0
         fi
 
-        log_verbose "Downloading swiftDialog package"
-        /usr/bin/curl -L "$LOCATION" -o /tmp/swiftDialog.pkg
+        # A private directory created by mktemp, not a fixed path in /tmp:
+        # nobody else can create, replace or rewrite the package between the
+        # signature check and the install.
+        workDir=$(/usr/bin/mktemp -d /private/tmp/diskencrypter-swiftdialog.XXXXXX) || return 1
+        /bin/chmod 700 "$workDir"
+        pkgPath="$workDir/swiftDialog.pkg"
 
-        if [[ ! -f /tmp/swiftDialog.pkg ]]; then
+        log_verbose "Downloading swiftDialog package"
+        if ! /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+                --max-time 300 "$LOCATION" -o "$pkgPath"; then
             log_error "Failed to download swiftDialog"
+            /bin/rm -rf "$workDir"
             return 1
         fi
 
         log_verbose "Verifying package signature"
-        teamID=$(/usr/sbin/spctl -a -vv -t install "/tmp/swiftDialog.pkg" 2>&1 | awk '/origin=/ {print $NF }' | tr -d '()')
+        if ! assessment=$(/usr/sbin/spctl -a -vv -t install "$pkgPath" 2>&1); then
+            log_error "swiftDialog package was rejected by Gatekeeper"
+            /bin/rm -rf "$workDir"
+            return 1
+        fi
+        teamID=$(echo "$assessment" | awk '/origin=/ {print $NF }' | tr -d '()')
 
-        if [[ "$expectedDialogTeamID" = "$teamID" ]] || [[ "$expectedDialogTeamID" = "" ]]; then
-            log_info "swiftDialog Team ID verification succeeded (TeamID: $teamID)"
-            /usr/sbin/installer -pkg /tmp/swiftDialog.pkg -target /
-        else
+        if [[ "$teamID" != "$expectedDialogTeamID" ]]; then
             log_error "swiftDialog Team ID verification failed. Expected: $expectedDialogTeamID, Got: $teamID"
-            /bin/rm /tmp/swiftDialog.pkg
+            /bin/rm -rf "$workDir"
             return 1
         fi
 
-        log_verbose "Cleaning up swiftDialog.pkg"
-        /bin/rm /tmp/swiftDialog.pkg
+        log_info "swiftDialog Team ID verification succeeded (TeamID: $teamID)"
+        if ! /usr/sbin/installer -pkg "$pkgPath" -target /; then
+            log_error "swiftDialog installation failed"
+            /bin/rm -rf "$workDir"
+            return 1
+        fi
+
+        log_verbose "Cleaning up swiftDialog download"
+        /bin/rm -rf "$workDir"
     else
-        log_debug "swiftDialog already installed at $notificationApp"
+        log_debug "swiftDialog download not needed or disabled (notificationApp=$notificationApp)"
     fi
     return 0
+}
+
+# Prints the value of one text field from swiftDialog --json output.
+# The JSON arrives on standard input, so the value never appears in a process
+# argument list, and the field title is matched exactly rather than as a
+# pattern. Parsing JSON replaces splitting on " : ", which cut short any
+# password that contained that sequence.
+dialog_text_value() {
+    local json=$1 field=$2
+    printf '%s' "$json" | /usr/bin/osascript -l JavaScript -e '
+        ObjC.import("Foundation");
+        function run(argv) {
+            var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+            var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+            if (!text) { return ""; }
+            var parsed;
+            try { parsed = JSON.parse(text.js); } catch (error) { return ""; }
+            var value = parsed ? parsed[argv[0]] : undefined;
+            return (typeof value === "string") ? value : "";
+        }' "$field" 2>/dev/null
+}
+
+# Prints the password only when both fields match. Runs inside $( ), so all
+# logging and dialogs here go to stderr or /dev/null, never stdout.
+readPasswordFromDialog() {
+    local json=$1 first second
+    first=$(dialog_text_value "$json" "$secondTitlePassword")
+    second=$(dialog_text_value "$json" "$secondTitlePasswordConfirm")
+    if [[ -z "$first" ]]; then
+        return 0
+    fi
+    if [[ "$first" != "$second" ]]; then
+        log_warn "Password and confirmation did not match; volume left read-only" >&2
+        runDialogAsUser --title "$title" --message "$passwordMismatchMessage" \
+            --icon "$iconPath" --button1text "OK" >/dev/null 2>&1
+        return 0
+    fi
+    printf '%s' "$first"
 }
 
 runDialogAsUser() {
@@ -535,28 +689,55 @@ checkACPower() {
 ############ DISK OPERATIONS ##############
 ###########################################
 
+# Writes one line describing the latest enforcement failure, so inventory
+# scripts can report it. Contains no volume name or user data.
+record_enforcement_failure() {
+    local volumeID=$1 reason=$2 key temp_file
+    [[ "$DRY_RUN" == "yes" ]] && return 0
+    prepare_state_dir || return 0
+    key=$(volume_tracking_key "$volumeID")
+    temp_file=$(/usr/bin/mktemp "$STATE_DIR/.last-enforcement-failure.XXXXXX") || return 0
+    /bin/chmod 644 "$temp_file"
+    printf 'time=%s;volume=%s;reason=%s\n' \
+        "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "${key:-unknown}" "$reason" > "$temp_file"
+    /bin/mv -f "$temp_file" "$ENFORCEMENT_STATUS_FILE" || /bin/rm -f "$temp_file"
+}
+
 mountReadOnly() {
     local VolumeID=$1
     local volumeName=$2
 
     log_info "Auto-mounting volume as read-only: $VolumeID ($volumeName)"
 
-    # Unmount first
-    log_operation "diskutil unmountDisk" "$VolumeID"
+    # Unmount only this volume. unmountDisk would also unmount every other
+    # volume on the same physical disk and leave them outside this run.
+    log_operation "diskutil unmount" "$VolumeID"
     if [[ "$DRY_RUN" != "yes" ]]; then
-        diskutil unmountDisk "$VolumeID" 2>/dev/null
+        if ! diskutil unmount "$VolumeID" >/dev/null 2>&1; then
+            log_error "Could not unmount $VolumeID ($volumeName); it may still be writable"
+            record_enforcement_failure "$VolumeID" "unmount failed"
+            return 1
+        fi
     fi
 
     # Mount as read-only
     log_operation "diskutil mount readOnly" "$VolumeID"
     if [[ "$DRY_RUN" != "yes" ]]; then
-        if diskutil mount readOnly "$VolumeID"; then
-            log_info "Successfully mounted $VolumeID ($volumeName) as read-only"
-            return 0
-        else
+        if ! diskutil mount readOnly "$VolumeID"; then
             log_error "Failed to mount $VolumeID as read-only"
+            record_enforcement_failure "$VolumeID" "read-only mount failed"
             return 1
         fi
+
+        # A successful command is not proof: read the mount state back.
+        local writable
+        writable=$(diskutil info -plist "$VolumeID" 2>/dev/null | /usr/bin/plutil -extract WritableVolume raw -o - - 2>/dev/null)
+        if [[ "$writable" != "false" ]]; then
+            log_error "$VolumeID ($volumeName) is not confirmed read-only after mounting (WritableVolume=${writable:-unknown})"
+            record_enforcement_failure "$VolumeID" "not confirmed read-only"
+            return 1
+        fi
+        log_info "Verified $VolumeID ($volumeName) is mounted read-only"
     fi
 
     return 0
@@ -587,9 +768,9 @@ processAPFSDisk() {
             Password="DRY_RUN_PASSWORD"
             dialogExitCode=0
         else
-            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelPassword" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes)
+            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelPassword" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --json)
             dialogExitCode=$?
-            Password=$(echo "$dialog" | grep "$secondTitlePassword" | awk -F " : " '{print $NF}')
+            Password=$(readPasswordFromDialog "$dialog")
         fi
     else
         log_error "User notification is disabled or swiftDialog is not available"
@@ -619,8 +800,8 @@ processAPFSDisk() {
                 log_operation "swiftDialog" "hint prompt"
                 Passphrase="DRY_RUN_HINT"
             else
-                hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage")
-                Passphrase=$(echo "$hintDialog" | grep "$secondTitleHint" | awk -F " : " '{print $NF}')
+                hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage" --json)
+                Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
             fi
 
             if [[ -n "$Passphrase" ]]; then
@@ -754,9 +935,9 @@ processHFSDisk() {
             Password="DRY_RUN_PASSWORD"
             dialogExitCode=0
         else
-            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelConversion" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes)
+            dialog=$(runDialogAsUser --title "$title" --message "$customMessage" --button1text "$mainButtonLabelConversion" --button2text "$secondaryButtonLabelPassword" --infobuttontext "$exitButtonLabel" --quitoninfo --icon "$iconPath" --textfield "$secondTitlePassword",prompt="$placeholderPassword",regex="$passwordRegex",regexerror="$passwordRegexErrorMessage",secure=true,required=yes --textfield "$secondTitlePasswordConfirm",prompt="$placeholderPasswordConfirm",secure=true,required=yes --json)
             dialogExitCode=$?
-            Password=$(echo "$dialog" | grep "$secondTitlePassword" | awk -F " : " '{print $NF}')
+            Password=$(readPasswordFromDialog "$dialog")
         fi
     else
         log_error "User notification is disabled or swiftDialog is not available"
@@ -781,8 +962,8 @@ processHFSDisk() {
             if [[ "$DRY_RUN" == "yes" ]]; then
                 Passphrase="DRY_RUN_HINT"
             else
-                hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage")
-                Passphrase=$(echo "$hintDialog" | grep "$secondTitleHint" | awk -F " : " '{print $NF}')
+                hintDialog=$(runDialogAsUser --title "$title" --message "$subTitleHint" --button1text "$mainButtonLabelHint" --button2text "$secondaryButtonLabelHint" --icon "$iconPath" --textfield "$secondTitleHint",prompt="$placeholderHint",regex="$hintRegex",regexerror="$hintRegexErrorMessage" --json)
+                Passphrase=$(dialog_text_value "$hintDialog" "$secondTitleHint")
             fi
         fi
 
@@ -1061,7 +1242,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.6 (Timed UUID Exceptions)"
+    log_info "Version: 2.4.7 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
@@ -1080,10 +1261,14 @@ main() {
         loggedInUserUID=$(id -u "$loggedInUser")
         log_debug "Logged in user UID: $loggedInUserUID"
     else
-        log_error "No logged in user found"
-        exit 1
+        # Protection must not depend on someone being logged in (login window,
+        # boot, after logout). Discovery still runs and makes volumes read-only;
+        # only the dialogs are skipped.
+        log_warn "No logged in user found; enforcing read-only without dialogs"
+        NO_CONSOLE_USER="yes"
     fi
 
+    remove_legacy_tracking_files
     checkFullDiskAccess
     readSettingsFile
 
@@ -1182,11 +1367,6 @@ main() {
 
                         log_verbose "Checking volume: $VolumeID"
 
-                        # Check if recently processed
-                        if is_recently_processed "$VolumeID"; then
-                            continue
-                        fi
-
                         # Get detailed info for this specific volume
                         # Use grep with context to get 10 lines after the volume marker
                         volumeInfo=$(echo "$apfsInfo" | grep -A 10 "+-> Volume $VolumeID ")
@@ -1231,8 +1411,14 @@ main() {
                                 continue
                             fi
 
-                            # Auto-mount as read-only before adding to queue
+                            # Protect first. A failure is recorded by mountReadOnly and the volume is
+                            # still queued so the user can eject or encrypt it.
                             mountReadOnly "$VolumeID" "$volumeName"
+
+                            # The cooldown only suppresses a repeat dialog; it never skips protection.
+                            if is_recently_processed "$VolumeID"; then
+                                continue
+                            fi
 
                             UNENCRYPTED_QUEUE+=("APFS|$ContainerDiskID|$VolumeID|$volumeName")
                             volumeProcessed=true
@@ -1264,11 +1450,6 @@ main() {
 
                 log_verbose "Checking HFS+ volume: $VolumeID"
 
-                # Check if recently processed
-                if is_recently_processed "$VolumeID"; then
-                    continue
-                fi
-
                 volumeName=$(diskutil info "$VolumeID" 2>/dev/null | grep "Volume Name:" | sed 's/.*Volume Name:[[:space:]]*//')
                 if [[ -z "$volumeName" ]]; then
                     volumeName="ExternalDisk"
@@ -1295,8 +1476,14 @@ main() {
                     continue
                 fi
 
-                # Auto-mount as read-only before adding to queue
+                # Protect first. A failure is recorded by mountReadOnly and the volume is
+                # still queued so the user can eject or encrypt it.
                 mountReadOnly "$VolumeID" "$volumeName"
+
+                # The cooldown only suppresses a repeat dialog; it never skips protection.
+                if is_recently_processed "$VolumeID"; then
+                    continue
+                fi
 
                 UNENCRYPTED_QUEUE+=("HFS|$DiskID|$VolumeID|$volumeName")
                 foundPartitions=true
@@ -1315,11 +1502,6 @@ main() {
                 [[ -z "$VolumeID" ]] && continue
 
                 log_verbose "Checking ExFAT/FAT/NTFS volume: $VolumeID"
-
-                # Check if recently processed
-                if is_recently_processed "$VolumeID"; then
-                    continue
-                fi
 
                 volumeName=$(diskutil info "$VolumeID" 2>/dev/null | grep "Volume Name:" | sed 's/.*Volume Name:[[:space:]]*//')
                 if [[ -z "$volumeName" ]]; then
@@ -1347,8 +1529,14 @@ main() {
                     continue
                 fi
 
-                # Auto-mount as read-only before adding to queue
+                # Protect first. A failure is recorded by mountReadOnly and the volume is
+                # still queued so the user can eject or encrypt it.
                 mountReadOnly "$VolumeID" "$volumeName"
+
+                # The cooldown only suppresses a repeat dialog; it never skips protection.
+                if is_recently_processed "$VolumeID"; then
+                    continue
+                fi
 
                 # Mark as NonEncryptable instead of ExFAT
                 UNENCRYPTED_QUEUE+=("NonEncryptable|$DiskID|$VolumeID|$volumeName")
@@ -1371,7 +1559,12 @@ main() {
 
     # Exit if no unencrypted volumes found
     if [[ ${#UNENCRYPTED_QUEUE[@]} -eq 0 ]]; then
-        log_info "All external volumes are already encrypted"
+        log_info "No unencrypted volumes need a decision"
+        exit 0
+    fi
+
+    if [[ "$NO_CONSOLE_USER" == "yes" ]]; then
+        log_info "No console user: ${#UNENCRYPTED_QUEUE[@]} volume(s) left read-only; dialogs skipped"
         exit 0
     fi
 

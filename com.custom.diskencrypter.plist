@@ -18,7 +18,7 @@
 	<string>yes</string>
 
 	<key>downloadSwiftDialog</key>
-	<string>yes</string>
+	<string>no</string>
 
 	<key>notificationApp</key>
 	<string>/usr/local/bin/dialog</string>

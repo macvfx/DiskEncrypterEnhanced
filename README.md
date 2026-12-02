@@ -1,8 +1,17 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.6
-- **Date:** October 29, 2026
+- **Version:** 2.4.7 (draft, not released)
+- **Date:** December 2, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.7
+- **SECURITY:** Hardened how enforcement keeps its own state and handles helper files. Upgrading from 2.4.6 is recommended.
+- **FIXED:** A volume is always made read-only before any "recently handled" check; that check now only avoids showing the same dialog twice.
+- **FIXED:** Read-only enforcement unmounts only the affected volume, checks each step and confirms the volume really is read-only. Failures are recorded in `/var/db/DiskEncrypter/last-enforcement-failure.txt`.
+- **FIXED:** Enforcement now runs when nobody is logged in (login window, startup, after logout). Dialogs wait until the disk is next connected with someone logged in.
+- **FIXED:** A password containing " : " was shortened before encryption, so the disk could end up with a different password than the one typed. Passwords are now read from swiftDialog's JSON output, with a confirmation field.
+- **CHANGED:** `downloadSwiftDialog` now defaults to `no`; deploy swiftDialog with your MDM. The download fallback, if enabled, uses a private temporary folder and checks every step.
+- **FIXED:** The installer stops and removes the older `com.custom.diskencrypter.volumewatcher` job, clears a disabled override, and only reports success after confirming the daemon is running the installed script.
 
 ## What's New in 2.4.6
 - Adds fail-closed, time-limited UUID exceptions created by Disk Encrypter Access.
@@ -326,9 +335,15 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 - Full Disk Access permission
 - Root/administrator privileges
 - AC power for encryption operations
-- SwiftDialog (auto-downloaded if not present)
+- swiftDialog, deployed by your MDM (automatic download is off by default)
 
 ## Version History
+
+### v2.4.7 - December 2, 2026 (draft)
+- **SECURITY:** Hardened enforcement state handling and the optional swiftDialog download.
+- **FIXED:** Read-only protection is applied before the dialog cooldown, verified after mounting, and applied with no one logged in.
+- **FIXED:** Passwords containing " : " were shortened before encryption; passwords now come from JSON output with a confirmation field.
+- **FIXED:** Installer removes the legacy job, clears a disabled override and verifies the running daemon.
 
 ### v2.4.6 - October 29, 2026
 - **ADDED:** Protected, time-limited Volume UUID exceptions for Disk Encrypter Access.
