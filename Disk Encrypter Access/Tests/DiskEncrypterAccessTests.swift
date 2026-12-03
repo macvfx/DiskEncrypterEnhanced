@@ -117,14 +117,16 @@ final class DiskEncrypterAccessTests: XCTestCase {
     }
 
     @MainActor
-    func testHelperThatTimesOutIsNotReachableAndNotReregistered() async {
-        let service = FakeService(failuresBeforeSuccess: 1, failure: .timedOut(120))
-        let model = AccessModel(service: service, currentUserIsAdmin: true)
+    func testHelperThatKeepsTimingOutIsNotReachable() async {
+        let service = FakeService(failuresBeforeSuccess: 5, failure: .timedOut(120))
+        let model = AccessModel(service: service, currentUserIsAdmin: true, defaults: freshDefaults())
         await model.refreshHelperState()
+        XCTAssertEqual(service.reregisterCount, 1, "one automatic re-register, then the Reset Helper button")
         XCTAssertEqual(model.helperReachable, false)
-        XCTAssertEqual(service.reregisterCount, 0)
         XCTAssertTrue(model.versionText.contains("Helper not reachable"))
         XCTAssertFalse(model.versionText.contains("older"))
+        XCTAssertTrue(model.canResetHelper)
+        XCTAssertEqual(model.helperUpdateMessage, AccessModel.manualHelperUpdateMessage)
     }
 
     func testHelperReadsVersionFromTheEnclosingApp() throws {
@@ -148,6 +150,77 @@ final class DiskEncrypterAccessTests: XCTestCase {
         XCTAssertEqual(info["CFBundleShortVersionString"], "9.8.7")
         XCTAssertEqual(info["CFBundleVersion"], "65")
         XCTAssertTrue(BuildInfo.enclosingAppInfo(for: root.appendingPathComponent("loose-tool")).isEmpty)
+    }
+
+    @MainActor
+    func testWindowStartsCheckingWithoutARegisterButton() {
+        let model = AccessModel(service: FakeService(failuresBeforeSuccess: 0), currentUserIsAdmin: true, defaults: freshDefaults())
+        XCTAssertEqual(model.helperStatus, .checking)
+        XCTAssertFalse(model.canResetHelper)
+    }
+
+    @MainActor
+    func testNewAppBuildRegistersTheHelperAgainOnce() async throws {
+        let service = FakeService(failuresBeforeSuccess: 0)
+        let defaults = freshDefaults()
+        defaults.set("1", forKey: AccessModel.registeredBuildKey)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: defaults)
+        try XCTSkipIf(model.appBuild == nil, "test host has no build number")
+        await model.refreshVolumes()
+        XCTAssertEqual(service.reregisterCount, 1)
+        XCTAssertEqual(defaults.string(forKey: AccessModel.registeredBuildKey), model.appBuild)
+        XCTAssertEqual(model.helperReachable, true)
+
+        // Next launch of the same build: nothing to do
+        let again = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: defaults)
+        await again.refreshVolumes()
+        XCTAssertEqual(service.reregisterCount, 1)
+    }
+
+    @MainActor
+    func testStatusTimeoutRegistersTheHelperAgain() async {
+        let service = FakeService(failuresBeforeSuccess: 1, failure: .timedOut(120))
+        let model = AccessModel(service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.refreshHelperState()
+        XCTAssertEqual(service.reregisterCount, 1)
+        XCTAssertEqual(model.helperReachable, true)
+    }
+
+    @MainActor
+    func testResetHelperWhenNotAnswering() async {
+        let service = FakeService(failuresBeforeSuccess: 2)
+        let model = AccessModel(service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.refreshHelperState()
+        XCTAssertEqual(model.helperReachable, false)
+        XCTAssertTrue(model.canResetHelper)
+        await model.resetHelper()
+        XCTAssertEqual(service.reregisterCount, 2)
+        XCTAssertEqual(model.helperReachable, true)
+        XCTAssertFalse(model.canResetHelper)
+    }
+
+    @MainActor
+    func testSlowHelperOffersResetBeforeTheTimeout() async {
+        let service = FakeService(failuresBeforeSuccess: 0, delay: 600_000_000)
+        let model = AccessModel(service: service, currentUserIsAdmin: true, defaults: freshDefaults(), slowHelperDelay: 100_000_000)
+        let refresh = Task { await model.refreshHelperState() }
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        XCTAssertTrue(model.helperIsSlow)
+        XCTAssertTrue(model.canResetHelper)
+        await refresh.value
+        XCTAssertFalse(model.helperIsSlow)
+        XCTAssertEqual(model.helperReachable, true)
+    }
+
+    private func freshDefaults() -> UserDefaults {
+        let name = "DiskEncrypterAccessTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    private var noDisks: DiskutilVolumeDiscovery {
+        DiskutilVolumeDiscovery(runner: NoDisksRunner())
     }
 
     func testSnapshotFromOlderHelperHasNoVersion() throws {
@@ -388,11 +461,13 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
     private let lock = NSLock()
     private var failuresLeft: Int
     private let failure: PrivilegedServiceError
+    private let delay: UInt64
     private(set) var reregisterCount = 0
 
-    init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost) {
+    init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost, delay: UInt64 = 0) {
         failuresLeft = failuresBeforeSuccess
         self.failure = failure
+        self.delay = delay
     }
 
     func status() async -> HelperStatus { .ready }
@@ -402,6 +477,7 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
     }
     func openApprovalSettings() async {}
     func snapshot() async throws -> HelperSnapshot {
+        if delay > 0 { try await Task.sleep(nanoseconds: delay) }
         let fail = lock.withLock { () -> Bool in
             guard failuresLeft > 0 else { return false }
             failuresLeft -= 1
@@ -413,4 +489,12 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
     func auditHistory(limit: Int) async throws -> [ExceptionAuditEvent] { [] }
     func begin(_ request: ExceptionRequest) async throws -> HelperSnapshot { try await snapshot() }
     func revoke(requestID: UUID) async throws -> HelperSnapshot { try await snapshot() }
+}
+
+private struct NoDisksRunner: CommandRunning {
+    func run(_ executable: String, arguments: [String]) throws -> CommandOutput {
+        let empty: [String: Any] = ["AllDisksAndPartitions": [Any](), "AllDisks": [String](), "VolumesFromDisks": [String]()]
+        let data = try PropertyListSerialization.data(fromPropertyList: empty, format: .xml, options: 0)
+        return CommandOutput(status: 0, stdout: data, stderr: Data())
+    }
 }

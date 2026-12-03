@@ -3,6 +3,8 @@ import Foundation
 import ServiceManagement
 
 enum HelperStatus: Equatable, Sendable {
+    /// Not asked yet: the window has just opened
+    case checking
     case notInstalled
     case requiresApproval
     case unavailable(String)
@@ -228,6 +230,10 @@ enum PrivilegedServiceError: LocalizedError {
         case .helperFailed(let detail): detail.localizedCaseInsensitiveContains("connection")
         default: false
         }
+    }
+
+    var isTimeout: Bool {
+        if case .timedOut = self { true } else { false }
     }
 
     var errorDescription: String? {

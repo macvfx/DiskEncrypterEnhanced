@@ -192,6 +192,15 @@ struct ContentView: View {
     @ViewBuilder
     private var helperControls: some View {
         switch model.helperStatus {
+        case .checking:
+            HStack(spacing: 7) {
+                ProgressView()
+                    .controlSize(.small)
+                Text("Checking helper…")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            .accessibilityElement(children: .combine)
         case .notInstalled:
             Button("Register Privileged Helper") {
                 Task { await model.registerHelper() }
@@ -215,12 +224,32 @@ struct ContentView: View {
                         .font(.callout)
                 }
                 .accessibilityElement(children: .combine)
-            } else {
-                Button("Start Timed Exception") {
-                    Task { await model.startException() }
+            } else if model.isResettingHelper {
+                HStack(spacing: 7) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Resetting helper…")
+                        .font(.callout)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!model.canStartException)
+                .accessibilityElement(children: .combine)
+            } else {
+                HStack(spacing: 10) {
+                    if model.canResetHelper {
+                        // Orange: changes the helper's state, starts nothing
+                        Button("Reset Helper") {
+                            Task { await model.resetHelper() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .disabled(!model.currentUserIsAdmin)
+                        .help("Unregister and register the privileged helper again")
+                    }
+                    Button("Start Timed Exception") {
+                        Task { await model.startException() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!model.canStartException)
+                }
             }
         }
     }

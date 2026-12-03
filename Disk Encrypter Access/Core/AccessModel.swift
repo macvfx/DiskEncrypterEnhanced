@@ -15,7 +15,7 @@ final class AccessModel: ObservableObject {
     @Published private(set) var isRefreshing = false
     @Published private(set) var exceptionOperation: ExceptionOperation?
     @Published private(set) var errorMessage: String?
-    @Published private(set) var helperStatus: HelperStatus = .notInstalled
+    @Published private(set) var helperStatus: HelperStatus = .checking
     @Published private(set) var activeException: ActiveException?
     @Published private(set) var auditEvents: [ExceptionAuditEvent] = []
     @Published private(set) var isLoadingHistory = false
@@ -26,6 +26,11 @@ final class AccessModel: ObservableObject {
     /// nil until the helper first answers; false after it refused, dropped
     /// or did not answer the last request.
     @Published private(set) var helperReachable: Bool?
+    /// True when the helper has taken more than a few seconds to answer, so
+    /// the window can offer Reset Helper instead of waiting for the timeout.
+    @Published private(set) var helperIsSlow = false
+    @Published private(set) var isResettingHelper = false
+    private var snapshotInFlight = false
     let currentUserIsAdmin: Bool
     let appVersion = BuildInfo.version
     let appBuild = BuildInfo.build
@@ -33,15 +38,24 @@ final class AccessModel: ObservableObject {
 
     private let discovery: DiskutilVolumeDiscovery
     private let service: any PrivilegedExceptionServicing
+    private let defaults: UserDefaults
+    private let slowHelperDelay: UInt64
+
+    /// The app build that last registered the helper with launchd.
+    static let registeredBuildKey = "RegisteredHelperBuild"
 
     init(
         discovery: DiskutilVolumeDiscovery = DiskutilVolumeDiscovery(),
         service: any PrivilegedExceptionServicing = XPCPrivilegedExceptionService(),
-        currentUserIsAdmin: Bool = AdminEligibility.currentUserIsAdmin()
+        currentUserIsAdmin: Bool = AdminEligibility.currentUserIsAdmin(),
+        defaults: UserDefaults = .standard,
+        slowHelperDelay: UInt64 = 15_000_000_000
     ) {
         self.discovery = discovery
         self.service = service
         self.currentUserIsAdmin = currentUserIsAdmin
+        self.defaults = defaults
+        self.slowHelperDelay = slowHelperDelay
     }
 
     var selectedVolume: ExternalVolume? {
@@ -67,6 +81,7 @@ final class AccessModel: ObservableObject {
         if cleanedNote.count > 500 { return "Keep the reason to 500 characters or fewer." }
         if !currentUserIsAdmin { return "Only an administrator can request an exception." }
         if activeException != nil { return "End the current exception before requesting another one." }
+        if helperStatus == .checking { return "Checking the privileged helper…" }
         if helperStatus != .ready { return "Privileged helper approval is required before disk access can change." }
         if helperReachable == nil { return "Waiting for the privileged helper to answer…" }
         if helperReachable == false {
@@ -104,6 +119,8 @@ final class AccessModel: ObservableObject {
 
     var helperStatusText: String {
         switch helperStatus {
+        case .checking:
+            "Checking the privileged helper…"
         case .notInstalled:
             "The bundled root helper must be registered before disk access can change."
         case .requiresApproval:
@@ -119,18 +136,12 @@ final class AccessModel: ObservableObject {
         isRefreshing = true
         errorMessage = nil
         defer { isRefreshing = false }
+        // The helper's registration status answers at once; show it before
+        // the disk scan, which can take a while, finishes.
+        helperStatus = await service.status()
+        async let helperWork: Void = refreshHelperAfterLaunch()
         do {
-            async let found = discovery.mountedUnencryptedExternalVolumes()
-            async let status = service.status()
-            let (newVolumes, newStatus) = try await (found, status)
-            volumes = newVolumes
-            helperStatus = newStatus
-            if newStatus == .ready {
-                apply(try await snapshotRecoveringHelper())
-                try await updateHelperIfOutdated()
-            } else {
-                activeException = nil
-            }
+            volumes = try await discovery.mountedUnencryptedExternalVolumes()
             if let selectedVolumeID, !volumes.contains(where: { $0.id == selectedVolumeID }) {
                 self.selectedVolumeID = nil
             }
@@ -140,9 +151,53 @@ final class AccessModel: ObservableObject {
         } catch {
             errorMessage = error.localizedDescription
         }
+        await helperWork
+    }
+
+    private func refreshHelperAfterLaunch() async {
+        guard helperStatus == .ready else {
+            activeException = nil
+            return
+        }
+        do {
+            try await reregisterIfAppChanged()
+            guard helperStatus == .ready else { return }
+            apply(try await snapshotRecoveringHelper())
+            try await updateHelperIfOutdated()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Replacing the app does not update launchd's job for the helper: it
+    /// can keep pointing at the old copy, or at a background-item record
+    /// macOS has since deleted, and then never starts the helper (0.1.4
+    /// testing: "spawn failed", "BTM record not found"). Registering again
+    /// fixes it, so do that once whenever this build differs from the build
+    /// that last registered. Active exceptions are safe: the helper reloads
+    /// them from its protected store when it starts.
+    private func reregisterIfAppChanged() async throws {
+        guard let appBuild,
+              defaults.string(forKey: Self.registeredBuildKey) != appBuild,
+              !reregistrationAttempted
+        else { return }
+        reregistrationAttempted = true
+        do {
+            try await service.reregister()
+        } catch PrivilegedServiceError.approvalRequired {
+            helperStatus = .requiresApproval
+            helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
+            return
+        }
+        defaults.set(appBuild, forKey: Self.registeredBuildKey)
+        // launchd starts the new helper on demand; give it a moment
+        try? await Task.sleep(nanoseconds: 1_500_000_000)
+        helperStatus = await service.status()
     }
 
     func refreshHelperState() async {
+        // Never stack status requests behind one that is still waiting
+        guard !snapshotInFlight, !isRefreshing, !isResettingHelper else { return }
         let previous = activeException
         let status = await service.status()
         helperStatus = status
@@ -166,11 +221,24 @@ final class AccessModel: ObservableObject {
     /// Active exceptions are safe: the helper reloads them from its
     /// protected store when it starts.
     private func snapshotRecoveringHelper() async throws -> HelperSnapshot {
+        snapshotInFlight = true
+        let slowTimer = Task { [slowHelperDelay] in
+            try await Task.sleep(nanoseconds: slowHelperDelay)
+            if self.snapshotInFlight { self.helperIsSlow = true }
+        }
+        defer {
+            snapshotInFlight = false
+            slowTimer.cancel()
+            helperIsSlow = false
+        }
         do {
             let snapshot = try await service.snapshot()
             helperReachable = true
             return snapshot
-        } catch let error as PrivilegedServiceError where error.isUnreachable {
+        } catch let error as PrivilegedServiceError
+                    where error.isUnreachable || (error.isTimeout && exceptionOperation == nil) {
+            // A status request that times out while no change is running
+            // here means launchd never started the helper.
             helperReachable = false
             guard !reregistrationAttempted else {
                 helperUpdateMessage = Self.manualHelperUpdateMessage
@@ -192,7 +260,8 @@ final class AccessModel: ObservableObject {
                 helperReachable = true
                 helperUpdateMessage = nil
                 return snapshot
-            } catch let retryError as PrivilegedServiceError where retryError.isUnreachable {
+            } catch let retryError as PrivilegedServiceError
+                        where retryError.isUnreachable || retryError.isTimeout {
                 helperUpdateMessage = Self.manualHelperUpdateMessage
                 throw retryError
             }
@@ -203,7 +272,49 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    static let manualHelperUpdateMessage = "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
+    static let manualHelperUpdateMessage = "The privileged helper is not answering. Click Reset Helper. If that doesn't help, see Troubleshooting in the README."
+
+    /// Unregister and register the helper again, from the window. For when
+    /// the helper is registered but launchd does not start it.
+    func resetHelper() async {
+        errorMessage = nil
+        guard activeException == nil else {
+            errorMessage = "End the current exception before resetting the helper."
+            return
+        }
+        isResettingHelper = true
+        defer { isResettingHelper = false }
+        helperReachable = nil
+        helperUpdateMessage = nil
+        do {
+            try await service.reregister()
+            if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
+        } catch PrivilegedServiceError.approvalRequired {
+            helperStatus = .requiresApproval
+            await service.openApprovalSettings()
+            return
+        } catch {
+            errorMessage = error.localizedDescription
+            helperStatus = await service.status()
+            return
+        }
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        helperStatus = await service.status()
+        guard helperStatus == .ready else { return }
+        do {
+            apply(try await service.snapshot())
+            helperReachable = true
+        } catch {
+            helperReachable = false
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Offer Reset Helper when the helper is registered but not answering.
+    var canResetHelper: Bool {
+        helperStatus == .ready && activeException == nil && exceptionOperation == nil
+            && !isResettingHelper && (helperReachable == false || helperIsSlow)
+    }
 
     private func apply(_ snapshot: HelperSnapshot) {
         activeException = snapshot.activeException
@@ -263,7 +374,11 @@ final class AccessModel: ObservableObject {
         errorMessage = nil
         do {
             try await service.register()
+            if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
             helperStatus = await service.status()
+            if helperStatus == .ready {
+                apply(try await snapshotRecoveringHelper())
+            }
         } catch PrivilegedServiceError.approvalRequired {
             helperStatus = .requiresApproval
             await service.openApprovalSettings()
