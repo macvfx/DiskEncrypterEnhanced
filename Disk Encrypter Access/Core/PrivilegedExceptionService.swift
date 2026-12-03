@@ -64,10 +64,34 @@ final class XPCPrivilegedExceptionService: PrivilegedExceptionServicing, @unchec
         } catch {
             // Not registered is fine: register below either way
         }
-        do {
-            try daemon.register()
-        } catch {
-            throw Self.registrationError(from: error as NSError)
+        // macOS finishes removing the old job after unregister() returns. A
+        // register() sent before then can be dropped without an error (0.1.5
+        // testing: the helper was left unregistered). Wait for the removal,
+        // then register and check that it took, a few times if needed.
+        await waitForStatus(timeout: 5) { $0 != .enabled }
+        let plan = RegistrationRetry()
+        for attempt in 1...plan.attempts {
+            do {
+                try daemon.register()
+            } catch {
+                throw Self.registrationError(from: error as NSError)
+            }
+            await waitForStatus(timeout: plan.settleSeconds) { $0 != .notRegistered && $0 != .notFound }
+            if plan.isDone(after: daemon.status) { return }
+            if attempt < plan.attempts {
+                try? await Task.sleep(nanoseconds: UInt64(plan.pauseSeconds * 1_000_000_000))
+            }
+        }
+        throw PrivilegedServiceError.registrationFailed(
+            "macOS did not keep the helper registered. Click Register Privileged Helper, or see Troubleshooting in the README."
+        )
+    }
+
+    /// Polls the daemon's status until the condition holds or time runs out.
+    private func waitForStatus(timeout: TimeInterval, until condition: (SMAppService.Status) -> Bool) async {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !condition(daemon.status), Date() < deadline {
+            try? await Task.sleep(nanoseconds: 200_000_000)
         }
     }
 
@@ -211,6 +235,19 @@ private final class ReplyOnce<Value>: @unchecked Sendable {
         self.continuation = nil
         lock.unlock()
         continuation.resume(with: result)
+    }
+}
+
+/// How hard reregister() tries before giving up.
+struct RegistrationRetry {
+    var attempts = 3
+    var settleSeconds: TimeInterval = 2
+    var pauseSeconds: TimeInterval = 1
+
+    /// Registered, or waiting for an administrator's approval, both count:
+    /// only "not registered" means macOS dropped the request.
+    func isDone(after status: SMAppService.Status) -> Bool {
+        status == .enabled || status == .requiresApproval
     }
 }
 

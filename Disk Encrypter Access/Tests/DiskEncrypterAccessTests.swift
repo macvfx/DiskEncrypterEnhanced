@@ -1,4 +1,5 @@
 import Security
+import ServiceManagement
 import XCTest
 @testable import Disk_Encrypter_Access
 
@@ -221,6 +222,15 @@ final class DiskEncrypterAccessTests: XCTestCase {
 
     private var noDisks: DiskutilVolumeDiscovery {
         DiskutilVolumeDiscovery(runner: NoDisksRunner())
+    }
+
+    func testRegistrationRetryStopsOnlyWhenMacOSKeptTheHelper() {
+        let plan = RegistrationRetry()
+        XCTAssertTrue(plan.isDone(after: .enabled))
+        XCTAssertTrue(plan.isDone(after: .requiresApproval))
+        XCTAssertFalse(plan.isDone(after: .notRegistered))
+        XCTAssertFalse(plan.isDone(after: .notFound))
+        XCTAssertGreaterThan(plan.attempts, 1)
     }
 
     func testSnapshotFromOlderHelperHasNoVersion() throws {

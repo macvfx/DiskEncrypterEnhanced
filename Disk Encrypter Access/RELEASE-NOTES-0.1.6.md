@@ -1,10 +1,10 @@
-# Disk Encrypter Access 0.1.5 (build 13)
+# Disk Encrypter Access 0.1.6 (build 14)
 
-This release keeps the privileged helper up to date when the app is replaced, and stops a busy disk from freezing the window. It replaces 0.1.2, 0.1.3 and 0.1.4, test builds that were never published: after an update, macOS could not start their helper until it was registered again by hand.
+This release keeps the privileged helper up to date when the app is replaced, and stops a busy disk from freezing the window. It replaces 0.1.2 to 0.1.5, test builds that were never published: after an update, macOS could not start their helper until it was registered again by hand.
 
 ## Fixes
 
-- **launchd kept a stale job for the helper after an update** (found testing 0.1.4). Replacing the app doesn't update launchd's job: it kept pointing at the previous copy, and after several updates at a background-item record macOS had deleted. `launchctl print` then shows `job state = spawn failed`, and the log shows `Could not find and/or execute program` or `BTM record not found`. Turning **Allow in the Background** off and on updated the background-item record but not launchd's job. The app now remembers which build registered the helper; when a different build opens and the helper is registered, it unregisters and registers the helper once, which replaces the job.
+- **launchd kept a stale job for the helper after an update** (found testing 0.1.4). Replacing the app doesn't update launchd's job: it kept pointing at the previous copy, and after several updates at a background-item record macOS had deleted. `launchctl print` then shows `job state = spawn failed`, and the log shows `Could not find and/or execute program` or `BTM record not found`. Turning **Allow in the Background** off and on updated the background-item record but not launchd's job. The app now remembers which build registered the helper; when a different build opens and the helper is registered, it unregisters and registers the helper once, which replaces the job. It waits for macOS to finish removing the old job before registering, then checks that the registration took and tries again up to three times: in 0.1.5 testing the register request sent straight after unregistering was dropped without an error, which left the helper unregistered until **Register Privileged Helper** was clicked.
 - **A status request that timed out never triggered recovery.** When launchd can't start the helper, requests wait for the 2-minute limit. A timeout while no change is running now counts as "helper not answering", so the app registers the helper again once.
 - **The window offered Register Helper at launch, then took it away.** The window assumed the helper was not installed until the first disk scan finished. It now starts with `Checking helper…`, shows the helper's registration as soon as macOS answers, and enables **Start Timed Exception** only after the helper itself has answered.
 - **macOS would not start the updated helper** (found testing 0.1.2 and 0.1.3). Those builds embedded an Info.plist in the helper so it could report its version, and that changed the helper's signing identifier from `com.macvfx.DiskEncrypterAccess` to `com.macvfx.DiskEncrypterAccess.Helper`. launchd keeps the launch requirement recorded when the helper was first registered, so it refused to start the new helper (`launchctl print` shows `spawn failed` and `needs LWCR update`), and turning **Allow in the Background** off and on did not fix it. The helper is again signed as `com.macvfx.DiskEncrypterAccess`, as in 0.1.0 and 0.1.1, and reads its version from the app it was started from.
@@ -21,12 +21,12 @@ This release keeps the privileged helper up to date when the app is replaced, an
 ## Changes
 
 - **Reset Helper** button (orange): appears when the helper is registered but doesn't answer within 15 seconds, or after a request fails. It unregisters and registers the helper again, which does what `launchctl bootout` and the **Allow in the Background** toggle did by hand.
-- The window footer shows the app and helper versions, for example `App 0.1.5 (13) · Helper 0.1.5 (13)`. Until the helper first answers it shows `Checking helper…`, and `Helper not reachable` when the helper refuses, drops or does not answer a request.
+- The window footer shows the app and helper versions, for example `App 0.1.6 (14) · Helper 0.1.6 (14)`. Until the helper first answers it shows `Checking helper…`, and `Helper not reachable` when the helper refuses, drops or does not answer a request.
 - The README has a Troubleshooting section.
 
 ## Notes
 
-- Updating from 0.1.0, 0.1.1 or the 0.1.2–0.1.4 test builds: the app registers the helper again by itself on first launch; macOS may ask for approval again. If the footer still shows `Helper not reachable`, click **Reset Helper**.
+- Updating from 0.1.0, 0.1.1 or the 0.1.2–0.1.5 test builds: the app registers the helper again by itself on first launch; macOS may ask for approval again. If the footer still shows `Helper not reachable`, click **Reset Helper**.
 - Active exceptions survive a helper restart: the helper reloads them from its protected store when it starts.
 - The other open review items for the helper (recovery after a failed start, early end retries) are planned for 0.2.0.
 - Use with DiskEncrypter 2.4.12 or later. macOS 14 or later.

@@ -22,7 +22,7 @@ The existing DiskEncrypter scripts consult the protected state and skip enforcem
 
 Disk Encrypter Access has its own release track inside the DiskEncrypter Enhanced repository. App tags use `access-v<version>` so they remain distinct from DiskEncrypter installer tags.
 
-The current app release is `access-v0.1.5` (build 13). It keeps the privileged helper up to date after the app is replaced, and adds time limits; see `RELEASE-NOTES-0.1.5.md`. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
+The current app release is `access-v0.1.6` (build 14). It keeps the privileged helper up to date after the app is replaced, and adds time limits; see `RELEASE-NOTES-0.1.6.md`. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
 
 ## Build and test
 
@@ -57,7 +57,7 @@ Security issues involving helper authorization, protected audit storage, excepti
 
 ## Troubleshooting
 
-**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.5 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. The window's footer shows both versions, for example `App 0.1.5 (13) · Helper 0.1.5 (13)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
+**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.6 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. The window's footer shows both versions, for example `App 0.1.6 (14) · Helper 0.1.6 (14)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
 
 If the versions still differ, the footer still says `Helper not reachable`, or you're on 0.1.1 or earlier: open **System Settings > General > Login Items & Extensions**, turn **Disk Encrypter Access** off and on under **Allow in the Background**, then reopen the app.
 
@@ -81,7 +81,7 @@ Then turn **Disk Encrypter Access** off and on under **Allow in the Background**
 log show --last 30m --predicate 'subsystem == "com.macvfx.DiskEncrypterAccess.Helper"' --info
 ```
 
-**A request fails with "did not answer within … seconds".** From 0.1.5, every `diskutil` step has a 60-second limit and every request to the helper has a limit too, so a busy disk ends in an error instead of a frozen window. Eject the disk, reconnect it and try again.
+**A request fails with "did not answer within … seconds".** From 0.1.6, every `diskutil` step has a 60-second limit and every request to the helper has a limit too, so a busy disk ends in an error instead of a frozen window. Eject the disk, reconnect it and try again.
 
 ## Future SimpleMDM reporting
 
