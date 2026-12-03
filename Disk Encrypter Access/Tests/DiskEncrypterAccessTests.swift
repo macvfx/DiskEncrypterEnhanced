@@ -91,7 +91,7 @@ final class DiskEncrypterAccessTests: XCTestCase {
         let model = AccessModel(service: service, currentUserIsAdmin: true)
         await model.refreshHelperState()
         XCTAssertEqual(service.reregisterCount, 1)
-        XCTAssertTrue(model.helperReachable)
+        XCTAssertEqual(model.helperReachable, true)
         XCTAssertNil(model.errorMessage)
         XCTAssertNil(model.helperUpdateMessage)
     }
@@ -103,9 +103,51 @@ final class DiskEncrypterAccessTests: XCTestCase {
         await model.refreshHelperState()
         await model.refreshHelperState()
         XCTAssertEqual(service.reregisterCount, 1, "re-register only once per launch")
-        XCTAssertFalse(model.helperReachable)
+        XCTAssertEqual(model.helperReachable, false)
         XCTAssertTrue(model.versionText.contains("Helper not reachable"))
         XCTAssertEqual(model.helperUpdateMessage, AccessModel.manualHelperUpdateMessage)
+    }
+
+    @MainActor
+    func testFooterSaysCheckingUntilTheHelperAnswers() {
+        let model = AccessModel(service: FakeService(failuresBeforeSuccess: 0), currentUserIsAdmin: true)
+        XCTAssertNil(model.helperReachable)
+        // Status is not ready yet, so only the app version shows
+        XCTAssertFalse(model.versionText.contains("older"))
+    }
+
+    @MainActor
+    func testHelperThatTimesOutIsNotReachableAndNotReregistered() async {
+        let service = FakeService(failuresBeforeSuccess: 1, failure: .timedOut(120))
+        let model = AccessModel(service: service, currentUserIsAdmin: true)
+        await model.refreshHelperState()
+        XCTAssertEqual(model.helperReachable, false)
+        XCTAssertEqual(service.reregisterCount, 0)
+        XCTAssertTrue(model.versionText.contains("Helper not reachable"))
+        XCTAssertFalse(model.versionText.contains("older"))
+    }
+
+    func testHelperReadsVersionFromTheEnclosingApp() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = root.appendingPathComponent("Example.app", isDirectory: true)
+        let services = app.appendingPathComponent("Contents/Library/LaunchServices", isDirectory: true)
+        try FileManager.default.createDirectory(at: services, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": "com.example.app",
+            "CFBundleShortVersionString": "9.8.7",
+            "CFBundleVersion": "65",
+        ]
+        try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            .write(to: app.appendingPathComponent("Contents/Info.plist"))
+        let helper = services.appendingPathComponent("com.example.helper")
+        try Data().write(to: helper)
+
+        let info = BuildInfo.enclosingAppInfo(for: helper)
+        XCTAssertEqual(info["CFBundleShortVersionString"], "9.8.7")
+        XCTAssertEqual(info["CFBundleVersion"], "65")
+        XCTAssertTrue(BuildInfo.enclosingAppInfo(for: root.appendingPathComponent("loose-tool")).isEmpty)
     }
 
     func testSnapshotFromOlderHelperHasNoVersion() throws {
@@ -345,9 +387,13 @@ final class DiskEncrypterAccessTests: XCTestCase {
 private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendable {
     private let lock = NSLock()
     private var failuresLeft: Int
+    private let failure: PrivilegedServiceError
     private(set) var reregisterCount = 0
 
-    init(failuresBeforeSuccess: Int) { failuresLeft = failuresBeforeSuccess }
+    init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost) {
+        failuresLeft = failuresBeforeSuccess
+        self.failure = failure
+    }
 
     func status() async -> HelperStatus { .ready }
     func register() async throws {}
@@ -361,7 +407,7 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
             failuresLeft -= 1
             return true
         }
-        if fail { throw PrivilegedServiceError.connectionLost }
+        if fail { throw failure }
         return HelperSnapshot(activeException: nil, auditLogPath: "/Library/Logs/DiskEncrypter/exceptions.jsonl")
     }
     func auditHistory(limit: Int) async throws -> [ExceptionAuditEvent] { [] }

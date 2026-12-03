@@ -23,8 +23,9 @@ final class AccessModel: ObservableObject {
     @Published private(set) var helperVersion: String?
     @Published private(set) var helperBuild: String?
     @Published private(set) var helperUpdateMessage: String?
-    /// False after the helper refused or dropped the last connection.
-    @Published private(set) var helperReachable = true
+    /// nil until the helper first answers; false after it refused, dropped
+    /// or did not answer the last request.
+    @Published private(set) var helperReachable: Bool?
     let currentUserIsAdmin: Bool
     let appVersion = BuildInfo.version
     let appBuild = BuildInfo.build
@@ -67,6 +68,10 @@ final class AccessModel: ObservableObject {
         if !currentUserIsAdmin { return "Only an administrator can request an exception." }
         if activeException != nil { return "End the current exception before requesting another one." }
         if helperStatus != .ready { return "Privileged helper approval is required before disk access can change." }
+        if helperReachable == nil { return "Waiting for the privileged helper to answer…" }
+        if helperReachable == false {
+            return helperUpdateMessage ?? "The privileged helper is not answering. Click Refresh to try again."
+        }
         if !helperIsCurrent {
             return helperUpdateMessage ?? "The privileged helper is older than this app. Reopen the app to update it."
         }
@@ -81,7 +86,9 @@ final class AccessModel: ObservableObject {
     var versionText: String {
         let app = "App \(appVersion ?? "?") (\(appBuild ?? "?"))"
         guard helperStatus == .ready else { return app }
-        let helper = if !helperReachable {
+        let helper = if helperReachable == nil {
+            "Checking helper…"
+        } else if helperReachable == false {
             "Helper not reachable"
         } else if helperBuild == nil {
             "Helper older than 0.1.2"
@@ -189,6 +196,10 @@ final class AccessModel: ObservableObject {
                 helperUpdateMessage = Self.manualHelperUpdateMessage
                 throw retryError
             }
+        } catch {
+            // Timed out or failed some other way: it did not answer
+            helperReachable = false
+            throw error
         }
     }
 

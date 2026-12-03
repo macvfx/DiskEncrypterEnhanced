@@ -33,8 +33,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.macvfx.DiskEncrypterAccess
         PRODUCT_NAME: Disk Encrypter Access
-        MARKETING_VERSION: 0.1.3
-        CURRENT_PROJECT_VERSION: 11
+        MARKETING_VERSION: 0.1.4
+        CURRENT_PROJECT_VERSION: 12
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Disk Encrypter Access
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.utilities
@@ -60,12 +60,13 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.macvfx.DiskEncrypterAccess.Helper
         PRODUCT_NAME: com.macvfx.DiskEncrypterAccess.Helper
-        MARKETING_VERSION: 0.1.3
-        CURRENT_PROJECT_VERSION: 11
-        # Embed an Info.plist in the helper binary so it can report its own
-        # version; the app compares it and re-registers an outdated helper.
-        GENERATE_INFOPLIST_FILE: YES
-        CREATE_INFOPLIST_SECTION_IN_BINARY: YES
+        MARKETING_VERSION: 0.1.4
+        CURRENT_PROJECT_VERSION: 12
+        # No Info.plist in the helper binary: one changes the helper's
+        # signing identifier, and launchd then refuses to start it (the
+        # launch requirement recorded at registration names the original
+        # identifier, com.macvfx.DiskEncrypterAccess). 0.1.2 and 0.1.3 broke
+        # this way. The helper reads its version from the enclosing app.
         ENABLE_HARDENED_RUNTIME: YES
         SKIP_INSTALL: YES
   Disk Encrypter AccessTests:

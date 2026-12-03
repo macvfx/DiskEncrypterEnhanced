@@ -85,14 +85,38 @@ struct HelperSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-/// Version of the running program: the app from its Info.plist, the helper
-/// from the Info.plist embedded in its binary.
+/// Version of the running program. The app reads its own Info.plist. The
+/// helper has no Info.plist of its own: embedding one (0.1.2, 0.1.3) changed
+/// its signing identifier, and launchd then refused to start it, because the
+/// registered launch requirement names the original identifier. So the
+/// helper reads the Info.plist of the app it was started from. Read once, at
+/// start-up, so it describes the code that is running.
 enum BuildInfo {
-    static var version: String? {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    static let version: String? = info["CFBundleShortVersionString"]
+    static let build: String? = info["CFBundleVersion"]
+
+    private static let info: [String: String] = {
+        if let own = strings(Bundle.main.infoDictionary), own["CFBundleVersion"] != nil {
+            return own
+        }
+        guard let executable = Bundle.main.executableURL else { return [:] }
+        return enclosingAppInfo(for: executable)
+    }()
+
+    /// Info.plist strings of the nearest `.app` bundle that contains the file.
+    static func enclosingAppInfo(for executable: URL) -> [String: String] {
+        var url = executable.resolvingSymlinksInPath().deletingLastPathComponent()
+        while url.path != "/" {
+            if url.pathExtension == "app" {
+                return strings(Bundle(url: url)?.infoDictionary) ?? [:]
+            }
+            url.deleteLastPathComponent()
+        }
+        return [:]
     }
-    static var build: String? {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+
+    private static func strings(_ dictionary: [String: Any]?) -> [String: String]? {
+        dictionary?.compactMapValues { $0 as? String }
     }
 }
 
