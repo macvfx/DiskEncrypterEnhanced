@@ -155,17 +155,50 @@ final class AccessModel: ObservableObject {
     }
 
     private func refreshHelperAfterLaunch() async {
-        guard helperStatus == .ready else {
-            activeException = nil
-            return
-        }
         do {
+            try await registerAgainAfterUpdate()
+            guard helperStatus == .ready else {
+                activeException = nil
+                return
+            }
             try await reregisterIfAppChanged()
             guard helperStatus == .ready else { return }
             apply(try await snapshotRecoveringHelper())
             try await updateHelperIfOutdated()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Installing a new build makes macOS mark the helper "not registered"
+    /// (0.1.6 testing: the background item was disabled before the new copy
+    /// even opened). When this Mac registered the helper before, from a
+    /// different build, and the user is an administrator, register it again
+    /// without waiting for a click. A first install still needs the Register
+    /// button, so the first registration stays a deliberate admin action;
+    /// macOS still asks for approval if it wants to.
+    private func registerAgainAfterUpdate() async throws {
+        guard helperStatus == .notInstalled,
+              currentUserIsAdmin,
+              let appBuild,
+              let previous = defaults.string(forKey: Self.registeredBuildKey),
+              previous != appBuild,
+              !reregistrationAttempted
+        else { return }
+        reregistrationAttempted = true
+        do {
+            try await service.register()
+        } catch PrivilegedServiceError.approvalRequired {
+            helperStatus = .requiresApproval
+            helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
+            return
+        }
+        defaults.set(appBuild, forKey: Self.registeredBuildKey)
+        // Give macOS a moment to enable the job
+        for _ in 0..<10 {
+            helperStatus = await service.status()
+            if helperStatus != .notInstalled { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
     }
 

@@ -179,6 +179,40 @@ final class DiskEncrypterAccessTests: XCTestCase {
     }
 
     @MainActor
+    func testUpdateThatUnregisteredTheHelperRegistersItAgain() async throws {
+        let service = FakeService(failuresBeforeSuccess: 0, status: .notInstalled)
+        let defaults = freshDefaults()
+        defaults.set("1", forKey: AccessModel.registeredBuildKey)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: defaults)
+        try XCTSkipIf(model.appBuild == nil, "test host has no build number")
+        await model.refreshVolumes()
+        XCTAssertEqual(service.registerCount, 1)
+        XCTAssertEqual(service.reregisterCount, 0, "a fresh registration needs no second re-register")
+        XCTAssertEqual(model.helperStatus, .ready)
+        XCTAssertEqual(model.helperReachable, true)
+        XCTAssertEqual(defaults.string(forKey: AccessModel.registeredBuildKey), model.appBuild)
+    }
+
+    @MainActor
+    func testFirstInstallWaitsForTheRegisterButton() async {
+        let service = FakeService(failuresBeforeSuccess: 0, status: .notInstalled)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.refreshVolumes()
+        XCTAssertEqual(service.registerCount, 0)
+        XCTAssertEqual(model.helperStatus, .notInstalled)
+    }
+
+    @MainActor
+    func testNonAdminNeverRegistersAutomatically() async {
+        let service = FakeService(failuresBeforeSuccess: 0, status: .notInstalled)
+        let defaults = freshDefaults()
+        defaults.set("1", forKey: AccessModel.registeredBuildKey)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: false, defaults: defaults)
+        await model.refreshVolumes()
+        XCTAssertEqual(service.registerCount, 0)
+    }
+
+    @MainActor
     func testStatusTimeoutRegistersTheHelperAgain() async {
         let service = FakeService(failuresBeforeSuccess: 1, failure: .timedOut(120))
         let model = AccessModel(service: service, currentUserIsAdmin: true, defaults: freshDefaults())
@@ -473,15 +507,23 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
     private let failure: PrivilegedServiceError
     private let delay: UInt64
     private(set) var reregisterCount = 0
+    private(set) var registerCount = 0
+    private var currentStatus: HelperStatus
 
-    init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost, delay: UInt64 = 0) {
+    init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost, delay: UInt64 = 0, status: HelperStatus = .ready) {
+        currentStatus = status
         failuresLeft = failuresBeforeSuccess
         self.failure = failure
         self.delay = delay
     }
 
-    func status() async -> HelperStatus { .ready }
-    func register() async throws {}
+    func status() async -> HelperStatus { lock.withLock { currentStatus } }
+    func register() async throws {
+        lock.withLock {
+            registerCount += 1
+            currentStatus = .ready
+        }
+    }
     func reregister() async throws {
         lock.withLock { reregisterCount += 1 }
     }
