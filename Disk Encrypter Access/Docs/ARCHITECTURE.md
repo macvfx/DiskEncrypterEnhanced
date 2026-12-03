@@ -21,7 +21,7 @@ The bundled helper:
 
 ## Protected history reads
 
-The audit log remains root-owned with mode `0600`; the GUI does not read it directly. The already authenticated privileged XPC helper exposes a read-only history request to the signed app for an administrator caller. The helper caps each response to 1,000 recent events and reads at most the trailing 2 MiB of the JSONL file. The app groups those events by request UUID for display while preserving the original event sequence and detail.
+The audit log remains root-owned with mode `0600`; the GUI does not read it directly. The privileged XPC helper, which accepts only administrator callers whose code meets the app's signing requirement (identifier, Apple-issued certificate and the helper's own Team ID, checked by XPC from the connection's audit token on every message), exposes a read-only history request to the signed app for an administrator caller. The helper caps each response to 1,000 recent events and reads at most the trailing 2 MiB of the JSONL file. The app groups those events by request UUID for display while preserving the original event sequence and detail.
 
 History access never changes exception state, disk mounts, log ownership, or log contents. If the helper is not registered and approved, the history window explains that protected history is unavailable.
 

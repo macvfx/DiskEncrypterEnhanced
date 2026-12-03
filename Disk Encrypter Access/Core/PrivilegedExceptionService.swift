@@ -220,6 +220,16 @@ enum PrivilegedServiceError: LocalizedError {
     case invalidReply
     case timedOut(Int)
 
+    /// The helper refused or dropped the connection, as opposed to answering
+    /// with an error or being slow.
+    var isUnreachable: Bool {
+        switch self {
+        case .connectionLost: true
+        case .helperFailed(let detail): detail.localizedCaseInsensitiveContains("connection")
+        default: false
+        }
+    }
+
     var errorDescription: String? {
         switch self {
         case .approvalRequired:

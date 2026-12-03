@@ -1,3 +1,4 @@
+import Security
 import XCTest
 @testable import Disk_Encrypter_Access
 
@@ -60,6 +61,51 @@ final class DiskEncrypterAccessTests: XCTestCase {
         XCTAssertFalse(HelperVersionCheck.isCurrent(appBuild: "10", helperBuild: nil))
         // If the app's own build is unknown, do nothing
         XCTAssertTrue(HelperVersionCheck.isCurrent(appBuild: nil, helperBuild: nil))
+    }
+
+    func testAppCodeRequirementCompiles() throws {
+        let text = try XCTUnwrap(HelperConstants.appCodeRequirement(teamIdentifier: "ABCDE12345"))
+        XCTAssertTrue(text.contains(#"identifier "com.macvfx.DiskEncrypterAccess""#))
+        XCTAssertTrue(text.contains(#"certificate leaf[subject.OU] = "ABCDE12345""#))
+        var requirement: SecRequirement?
+        XCTAssertEqual(SecRequirementCreateWithString(text as CFString, [], &requirement), errSecSuccess)
+        XCTAssertNotNil(requirement)
+    }
+
+    func testAppCodeRequirementRefusesOddTeamIdentifiers() {
+        XCTAssertNil(HelperConstants.appCodeRequirement(teamIdentifier: ""))
+        XCTAssertNil(HelperConstants.appCodeRequirement(teamIdentifier: #"X" or anchor apple"#))
+        XCTAssertNil(HelperConstants.appCodeRequirement(teamIdentifier: "ÄBCDE12345"))
+    }
+
+    func testUnreachableErrors() {
+        XCTAssertTrue(PrivilegedServiceError.connectionLost.isUnreachable)
+        XCTAssertTrue(PrivilegedServiceError.helperFailed("Couldn’t communicate with a helper application. The connection was invalidated.").isUnreachable)
+        XCTAssertFalse(PrivilegedServiceError.helperFailed("The selected volume is disconnected.").isUnreachable)
+        XCTAssertFalse(PrivilegedServiceError.timedOut(120).isUnreachable)
+    }
+
+    @MainActor
+    func testUnreachableHelperIsRegisteredAgainOnce() async {
+        let service = FakeService(failuresBeforeSuccess: 1)
+        let model = AccessModel(service: service, currentUserIsAdmin: true)
+        await model.refreshHelperState()
+        XCTAssertEqual(service.reregisterCount, 1)
+        XCTAssertTrue(model.helperReachable)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertNil(model.helperUpdateMessage)
+    }
+
+    @MainActor
+    func testHelperStillUnreachableAfterReregisterShowsManualSteps() async {
+        let service = FakeService(failuresBeforeSuccess: 10)
+        let model = AccessModel(service: service, currentUserIsAdmin: true)
+        await model.refreshHelperState()
+        await model.refreshHelperState()
+        XCTAssertEqual(service.reregisterCount, 1, "re-register only once per launch")
+        XCTAssertFalse(model.helperReachable)
+        XCTAssertTrue(model.versionText.contains("Helper not reachable"))
+        XCTAssertEqual(model.helperUpdateMessage, AccessModel.manualHelperUpdateMessage)
     }
 
     func testSnapshotFromOlderHelperHasNoVersion() throws {
@@ -294,4 +340,31 @@ final class DiskEncrypterAccessTests: XCTestCase {
             detail: "Example audit detail."
         )
     }
+}
+
+private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var failuresLeft: Int
+    private(set) var reregisterCount = 0
+
+    init(failuresBeforeSuccess: Int) { failuresLeft = failuresBeforeSuccess }
+
+    func status() async -> HelperStatus { .ready }
+    func register() async throws {}
+    func reregister() async throws {
+        lock.withLock { reregisterCount += 1 }
+    }
+    func openApprovalSettings() async {}
+    func snapshot() async throws -> HelperSnapshot {
+        let fail = lock.withLock { () -> Bool in
+            guard failuresLeft > 0 else { return false }
+            failuresLeft -= 1
+            return true
+        }
+        if fail { throw PrivilegedServiceError.connectionLost }
+        return HelperSnapshot(activeException: nil, auditLogPath: "/Library/Logs/DiskEncrypter/exceptions.jsonl")
+    }
+    func auditHistory(limit: Int) async throws -> [ExceptionAuditEvent] { [] }
+    func begin(_ request: ExceptionRequest) async throws -> HelperSnapshot { try await snapshot() }
+    func revoke(requestID: UUID) async throws -> HelperSnapshot { try await snapshot() }
 }

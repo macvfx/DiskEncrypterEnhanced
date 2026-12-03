@@ -1,21 +1,51 @@
 import Foundation
 import Security
+import os
 
 final class HelperListenerDelegate: NSObject, NSXPCListenerDelegate {
     private let manager: ExceptionManager
+    /// Built once at start-up, while the helper's file still matches the
+    /// running code. 0.1.2 looked up its own signature for every connection,
+    /// and a helper whose file had been replaced by an app update then
+    /// rejected every caller ("UNIX error exception: 8").
+    private let appRequirement: String?
 
-    init(manager: ExceptionManager) {
+    init(manager: ExceptionManager, appRequirement: String?) {
         self.manager = manager
+        self.appRequirement = appRequirement
     }
 
     func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
         let uid = connection.effectiveUserIdentifier
-        guard geteuid() == 0,
-              AdminEligibility.isUserAdmin(uid: uid),
-              let username = AdminEligibility.username(uid: uid),
-              CodeSignatureValidator.isTrustedApp(processIdentifier: connection.processIdentifier)
-        else { return false }
+        let pid = connection.processIdentifier
+        // Stay on the version that is installed: an app update replaces this
+        // file while the old process keeps running. The app retries.
+        if ExecutableWatcher.shared.isReplaced {
+            HelperLog.connections.notice("Rejected pid \(pid, privacy: .public): this helper was replaced by an update and is restarting")
+            ExecutableWatcher.shared.exitIfReplaced(manager: manager)
+            return false
+        }
+        guard geteuid() == 0 else {
+            HelperLog.connections.error("Rejected pid \(pid, privacy: .public): the helper is not running as root")
+            return false
+        }
+        guard AdminEligibility.isUserAdmin(uid: uid),
+              let username = AdminEligibility.username(uid: uid)
+        else {
+            HelperLog.connections.error("Rejected pid \(pid, privacy: .public): uid \(uid, privacy: .public) is not an administrator")
+            return false
+        }
+        guard let appRequirement else {
+            HelperLog.connections.fault("Rejected pid \(pid, privacy: .public): the helper could not read its own Team ID at start-up")
+            return false
+        }
 
+        // XPC checks the requirement against the caller's audit token and
+        // drops any message from code that does not meet it.
+        connection.setCodeSigningRequirement(appRequirement)
+        connection.invalidationHandler = {
+            HelperLog.connections.debug("Connection from pid \(pid, privacy: .public) ended")
+        }
         connection.exportedInterface = NSXPCInterface(with: DiskEncrypterAccessHelperXPC.self)
         connection.exportedObject = HelperEndpoint(
             manager: manager,
@@ -86,46 +116,93 @@ private final class HelperEndpoint: NSObject, DiskEncrypterAccessHelperXPC {
     }()
 }
 
+enum HelperLog {
+    static let connections = Logger(subsystem: HelperConstants.machServiceName, category: "connections")
+    static let lifecycle = Logger(subsystem: HelperConstants.machServiceName, category: "lifecycle")
+}
+
 enum CodeSignatureValidator {
-    static func isTrustedApp(processIdentifier: pid_t) -> Bool {
-        guard let helperInfo = signingInformation(for: nil),
-              let helperTeam = helperInfo[kSecCodeInfoTeamIdentifier as String] as? String,
-              !helperTeam.isEmpty,
-              let guest = guestCode(processIdentifier: processIdentifier),
-              SecCodeCheckValidity(guest, SecCSFlags(rawValue: 1 << 4), nil) == errSecSuccess,
-              let guestInfo = signingInformation(for: guest),
-              guestInfo[kSecCodeInfoIdentifier as String] as? String == HelperConstants.appBundleIdentifier,
-              guestInfo[kSecCodeInfoTeamIdentifier as String] as? String == helperTeam
-        else { return false }
-        return true
-    }
-
-    private static func guestCode(processIdentifier: pid_t) -> SecCode? {
-        let attributes = [kSecGuestAttributePid as String: NSNumber(value: processIdentifier)] as CFDictionary
-        var code: SecCode?
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess else { return nil }
-        return code
-    }
-
-    private static func signingInformation(for code: SecCode?) -> [String: Any]? {
-        var dynamicCode = code
-        if dynamicCode == nil {
-            var selfCode: SecCode?
-            guard SecCodeCopySelf([], &selfCode) == errSecSuccess else { return nil }
-            dynamicCode = selfCode
-        }
-        guard let dynamicCode else { return nil }
-        var staticCode: SecStaticCode?
-        guard SecCodeCopyStaticCode(dynamicCode, [], &staticCode) == errSecSuccess,
-              let staticCode else { return nil }
-        var information: CFDictionary?
-        guard SecCodeCopySigningInformation(
-            staticCode,
-            SecCSFlags(rawValue: 1 << 1),
-            &information
-        ) == errSecSuccess else {
+    /// The helper's own Team ID. Read once at start-up only.
+    static func ownTeamIdentifier() -> String? {
+        var selfCode: SecCode?
+        var status = SecCodeCopySelf([], &selfCode)
+        guard status == errSecSuccess, let selfCode else {
+            HelperLog.lifecycle.fault("SecCodeCopySelf failed: \(status, privacy: .public)")
             return nil
         }
-        return information as? [String: Any]
+        var staticCode: SecStaticCode?
+        status = SecCodeCopyStaticCode(selfCode, [], &staticCode)
+        guard status == errSecSuccess, let staticCode else {
+            HelperLog.lifecycle.fault("SecCodeCopyStaticCode failed: \(status, privacy: .public)")
+            return nil
+        }
+        var information: CFDictionary?
+        status = SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: 1 << 1), &information)
+        guard status == errSecSuccess,
+              let team = (information as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+              !team.isEmpty
+        else {
+            HelperLog.lifecycle.fault("Could not read the helper's Team ID: \(status, privacy: .public)")
+            return nil
+        }
+        return team
+    }
+}
+
+/// Notices when an app update replaces the helper's file, and exits between
+/// requests so launchd (KeepAlive) starts the new helper. Active exceptions
+/// survive: the new helper reloads them from the protected store at start-up.
+final class ExecutableWatcher: @unchecked Sendable {
+    static let shared = ExecutableWatcher()
+
+    private let path: String?
+    private let original: FileIdentity?
+    private var timer: DispatchSourceTimer?
+
+    struct FileIdentity: Equatable {
+        let device: dev_t
+        let inode: ino_t
+        let modified: timespec
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.device == rhs.device && lhs.inode == rhs.inode
+                && lhs.modified.tv_sec == rhs.modified.tv_sec
+                && lhs.modified.tv_nsec == rhs.modified.tv_nsec
+        }
+
+        init?(path: String) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            modified = info.st_mtimespec
+        }
+    }
+
+    private init() {
+        path = Bundle.main.executableURL?.resolvingSymlinksInPath().path
+        original = path.flatMap(FileIdentity.init(path:))
+    }
+
+    var isReplaced: Bool {
+        guard let path, let original else { return false }
+        return FileIdentity(path: path) != original
+    }
+
+    func start(manager: ExceptionManager) {
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+        timer.schedule(deadline: .now() + 30, repeating: 30)
+        timer.setEventHandler { [weak self] in self?.exitIfReplaced(manager: manager) }
+        timer.resume()
+        self.timer = timer
+    }
+
+    func exitIfReplaced(manager: ExceptionManager) {
+        guard isReplaced else { return }
+        // Wait for the request in progress, then leave
+        manager.whenIdle {
+            HelperLog.lifecycle.notice("Helper file was replaced by an update; exiting so launchd starts the new helper")
+            exit(0)
+        }
     }
 }

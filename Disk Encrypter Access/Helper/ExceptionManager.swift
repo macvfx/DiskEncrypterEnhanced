@@ -44,6 +44,11 @@ final class ExceptionManager: @unchecked Sendable {
         }
     }
 
+    /// Runs after any request already in progress.
+    func whenIdle(_ block: @escaping @Sendable () -> Void) {
+        queue.async(execute: block)
+    }
+
     func snapshot(reply: @escaping (Result<HelperSnapshot, Error>) -> Void) {
         queue.async {
             self.reconcileExpiration(trigger: "status request")

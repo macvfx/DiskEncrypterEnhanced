@@ -23,6 +23,8 @@ final class AccessModel: ObservableObject {
     @Published private(set) var helperVersion: String?
     @Published private(set) var helperBuild: String?
     @Published private(set) var helperUpdateMessage: String?
+    /// False after the helper refused or dropped the last connection.
+    @Published private(set) var helperReachable = true
     let currentUserIsAdmin: Bool
     let appVersion = BuildInfo.version
     let appBuild = BuildInfo.build
@@ -79,9 +81,13 @@ final class AccessModel: ObservableObject {
     var versionText: String {
         let app = "App \(appVersion ?? "?") (\(appBuild ?? "?"))"
         guard helperStatus == .ready else { return app }
-        let helper = helperBuild == nil
-            ? "Helper older than 0.1.2"
-            : "Helper \(helperVersion ?? "?") (\(helperBuild ?? "?"))"
+        let helper = if !helperReachable {
+            "Helper not reachable"
+        } else if helperBuild == nil {
+            "Helper older than 0.1.2"
+        } else {
+            "Helper \(helperVersion ?? "?") (\(helperBuild ?? "?"))"
+        }
         return "\(app) · \(helper)"
     }
 
@@ -113,7 +119,7 @@ final class AccessModel: ObservableObject {
             volumes = newVolumes
             helperStatus = newStatus
             if newStatus == .ready {
-                apply(try await service.snapshot())
+                apply(try await snapshotRecoveringHelper())
                 try await updateHelperIfOutdated()
             } else {
                 activeException = nil
@@ -138,7 +144,7 @@ final class AccessModel: ObservableObject {
             return
         }
         do {
-            apply(try await service.snapshot())
+            apply(try await snapshotRecoveringHelper())
             if previous != nil, activeException == nil {
                 volumes = try await discovery.mountedUnencryptedExternalVolumes()
             }
@@ -146,6 +152,47 @@ final class AccessModel: ObservableObject {
             errorMessage = error.localizedDescription
         }
     }
+
+    /// Reads the helper's state. When launchd reports the helper enabled but
+    /// it refuses or drops the connection (an old helper process still
+    /// running after the app was replaced), register again once and retry.
+    /// Active exceptions are safe: the helper reloads them from its
+    /// protected store when it starts.
+    private func snapshotRecoveringHelper() async throws -> HelperSnapshot {
+        do {
+            let snapshot = try await service.snapshot()
+            helperReachable = true
+            return snapshot
+        } catch let error as PrivilegedServiceError where error.isUnreachable {
+            helperReachable = false
+            guard !reregistrationAttempted else {
+                helperUpdateMessage = Self.manualHelperUpdateMessage
+                throw error
+            }
+            reregistrationAttempted = true
+            do {
+                try await service.reregister()
+            } catch PrivilegedServiceError.approvalRequired {
+                helperStatus = .requiresApproval
+                helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
+                throw PrivilegedServiceError.approvalRequired
+            }
+            // launchd starts the new helper on demand; give it a moment
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            helperStatus = await service.status()
+            do {
+                let snapshot = try await service.snapshot()
+                helperReachable = true
+                helperUpdateMessage = nil
+                return snapshot
+            } catch let retryError as PrivilegedServiceError where retryError.isUnreachable {
+                helperUpdateMessage = Self.manualHelperUpdateMessage
+                throw retryError
+            }
+        }
+    }
+
+    static let manualHelperUpdateMessage = "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
 
     private func apply(_ snapshot: HelperSnapshot) {
         activeException = snapshot.activeException
@@ -166,7 +213,7 @@ final class AccessModel: ObservableObject {
             return
         }
         guard !reregistrationAttempted else {
-            helperUpdateMessage = "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
+            helperUpdateMessage = Self.manualHelperUpdateMessage
             return
         }
         reregistrationAttempted = true
@@ -183,8 +230,7 @@ final class AccessModel: ObservableObject {
         if helperStatus == .ready {
             apply(try await service.snapshot())
         }
-        helperUpdateMessage = helperIsCurrent ? nil
-            : "The privileged helper could not be updated automatically. In System Settings > General > Login Items & Extensions, turn Disk Encrypter Access off and on under Allow in the Background, then reopen the app."
+        helperUpdateMessage = helperIsCurrent ? nil : Self.manualHelperUpdateMessage
     }
 
     func startException() async {
