@@ -37,7 +37,21 @@ final class AccessModel: ObservableObject {
     @Published private(set) var activeExceptionUnconfirmed = false
     /// The helper said it could not save its state (0.2.0 helpers).
     @Published private(set) var helperStorageProblem: String?
+    /// Goes up each time an exception this window knew about ends (expired,
+    /// revoked here or elsewhere, or replaced), so the history window can
+    /// reload.
+    @Published private(set) var exceptionEndCount = 0
+    /// True once the first disk scan has finished, so an empty list before
+    /// that is not read as "the volume was ejected".
+    @Published private(set) var hasScannedVolumes = false
     private var snapshotInFlight = false
+    /// Disk scans: one at a time. Events that arrive during a scan ask for
+    /// one more scan after it, never a second scan alongside it.
+    @Published private(set) var isScanningVolumes = false
+    private var rescanRequested = false
+    private var lastScanError: String?
+    private var scheduledRescan: Task<Void, Never>?
+    private var followUpRescan: Task<Void, Never>?
     let currentUserIsAdmin: Bool
     let appVersion = BuildInfo.version
     let appBuild = BuildInfo.build
@@ -48,6 +62,8 @@ final class AccessModel: ObservableObject {
     private let defaults: UserDefaults
     private let slowHelperDelay: UInt64
     private let retryPause: UInt64
+    private let rescanDelay: UInt64
+    private let remountSettleDelay: UInt64
     private static let log = Logger(subsystem: "com.macvfx.DiskEncrypterAccess", category: "helper")
 
     /// The app build that last registered the helper with launchd.
@@ -59,7 +75,9 @@ final class AccessModel: ObservableObject {
         currentUserIsAdmin: Bool = AdminEligibility.currentUserIsAdmin(),
         defaults: UserDefaults = .standard,
         slowHelperDelay: UInt64 = 15_000_000_000,
-        retryPause: UInt64 = 1_500_000_000
+        retryPause: UInt64 = 1_500_000_000,
+        rescanDelay: UInt64 = 750_000_000,
+        remountSettleDelay: UInt64 = 3_000_000_000
     ) {
         self.discovery = discovery
         self.service = service
@@ -67,6 +85,8 @@ final class AccessModel: ObservableObject {
         self.defaults = defaults
         self.slowHelperDelay = slowHelperDelay
         self.retryPause = retryPause
+        self.rescanDelay = rescanDelay
+        self.remountSettleDelay = remountSettleDelay
     }
 
     var selectedVolume: ExternalVolume? {
@@ -151,18 +171,130 @@ final class AccessModel: ObservableObject {
         // the disk scan, which can take a while, finishes.
         helperStatus = await service.status()
         async let helperWork: Void = refreshHelperAfterLaunch()
-        do {
-            volumes = try await discovery.mountedUnencryptedExternalVolumes()
-            if let selectedVolumeID, !volumes.contains(where: { $0.id == selectedVolumeID }) {
-                self.selectedVolumeID = nil
-            }
-            if selectedVolumeID == nil, volumes.count == 1 {
-                selectedVolumeID = volumes[0].id
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        await rescanVolumes()
         await helperWork
+    }
+
+    // MARK: - Volume changes
+
+    /// Scans the disks and updates the list. Only the list: the helper is
+    /// not asked anything. A call while a scan runs makes that scan run once
+    /// more when it finishes, so the newest state always wins.
+    func rescanVolumes() async {
+        guard !isScanningVolumes else {
+            rescanRequested = true
+            return
+        }
+        isScanningVolumes = true
+        defer { isScanningVolumes = false }
+        repeat {
+            rescanRequested = false
+            do {
+                setVolumes(try await discovery.mountedUnencryptedExternalVolumes())
+                // A scan that works again clears its own earlier error,
+                // never one from a helper request.
+                if let lastScanError, errorMessage == lastScanError { errorMessage = nil }
+                lastScanError = nil
+            } catch {
+                lastScanError = error.localizedDescription
+                errorMessage = error.localizedDescription
+            }
+        } while rescanRequested
+    }
+
+    /// Asks for a scan soon. Calls that come close together (a camera card
+    /// or a disk with several partitions mounts several volumes in a row)
+    /// make one scan.
+    func scheduleVolumeRescan() {
+        scheduledRescan?.cancel()
+        scheduledRescan = Task { [weak self, rescanDelay] in
+            if rescanDelay > 0 { try? await Task.sleep(nanoseconds: rescanDelay) }
+            guard !Task.isCancelled else { return }
+            await self?.rescanVolumes()
+        }
+    }
+
+    /// A volume was mounted or renamed, the Mac woke, or the app came to the
+    /// front.
+    func volumesMayHaveChanged() {
+        scheduleVolumeRescan()
+    }
+
+    /// A volume was unmounted. Take it off the list now, so it cannot be
+    /// selected for a request, then scan to confirm.
+    func volumeDidUnmount(mountPoint: String) {
+        let path = Self.normalized(mountPoint)
+        let gone = volumes.filter { Self.normalized($0.mountPoint) == path }
+        if !gone.isEmpty {
+            setVolumes(volumes.filter { Self.normalized($0.mountPoint) != path })
+        }
+        scheduleVolumeRescan()
+        // The helper owns what happens to an exception on an ejected volume;
+        // ask it now instead of waiting for the next poll.
+        if let activeException, gone.contains(where: { $0.volumeUUID == activeException.volumeUUID }) {
+            Task { await refreshHelperState() }
+        }
+    }
+
+    /// True when an exception is active but its volume is not mounted: it
+    /// was ejected. The helper keeps the exception until it ends and then
+    /// records the volume as disconnected.
+    var activeExceptionVolumeIsMissing: Bool {
+        guard hasScannedVolumes, !isScanningVolumes,
+              let activeException, activeException.status == .active
+        else { return false }
+        return !volumes.contains { $0.volumeUUID == activeException.volumeUUID }
+    }
+
+    /// How long the window waits between helper checks. Shorter around the
+    /// expiry time, so the end shows within a few seconds.
+    var helperPollInterval: UInt64 {
+        if let activeException,
+           activeException.status == .expirationPending
+            || activeException.expiresAt.timeIntervalSinceNow < 3 {
+            return 2_000_000_000
+        }
+        return 5_000_000_000
+    }
+
+    /// Waits for scans that were asked for (tests).
+    func waitForScheduledRescans() async {
+        await scheduledRescan?.value
+        await followUpRescan?.value
+    }
+
+    private func setVolumes(_ newVolumes: [ExternalVolume]) {
+        volumes = newVolumes
+        hasScannedVolumes = true
+        if let selectedVolumeID, !volumes.contains(where: { $0.id == selectedVolumeID }) {
+            self.selectedVolumeID = nil
+        }
+        if selectedVolumeID == nil, volumes.count == 1 {
+            selectedVolumeID = volumes[0].id
+        }
+    }
+
+    private static func normalized(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+
+    /// Records the helper's exception. When one the window knew about is
+    /// gone or replaced, the volume is being remounted read-only: scan now
+    /// and again once the remount has settled, and let the history reload.
+    /// Compares request IDs, so an end is seen even when a poll was missed
+    /// and a new exception already took its place.
+    private func setActiveException(_ new: ActiveException?) {
+        let ended = activeException.map { $0.requestID != new?.requestID } ?? false
+        activeException = new
+        guard ended else { return }
+        exceptionEndCount += 1
+        scheduleVolumeRescan()
+        followUpRescan?.cancel()
+        followUpRescan = Task { [weak self, remountSettleDelay] in
+            if remountSettleDelay > 0 { try? await Task.sleep(nanoseconds: remountSettleDelay) }
+            guard !Task.isCancelled else { return }
+            await self?.rescanVolumes()
+        }
     }
 
     private func refreshHelperAfterLaunch() async {
@@ -337,9 +469,9 @@ final class AccessModel: ObservableObject {
             return
         }
         do {
+            // apply() schedules the disk scans when the exception ended
             apply(try await snapshotRecoveringHelper())
             if previous != nil, activeException == nil {
-                volumes = try await discovery.mountedUnencryptedExternalVolumes()
                 // The helper waited for the exception to end before updating
                 if helperUpdateMessage == Self.helperBusyMessage {
                     helperUpdateMessage = nil
@@ -468,7 +600,7 @@ final class AccessModel: ObservableObject {
     }
 
     private func apply(_ snapshot: HelperSnapshot) {
-        activeException = snapshot.activeException
+        setActiveException(snapshot.activeException)
         activeExceptionUnconfirmed = false
         helperStorageProblem = snapshot.storageProblem
         helperVersion = snapshot.helperVersion
@@ -517,7 +649,7 @@ final class AccessModel: ObservableObject {
         defer { exceptionOperation = nil }
         do {
             let request = try ExceptionRequest(volume: volume, duration: duration, note: note)
-            activeException = try await service.begin(request).activeException
+            setActiveException(try await service.begin(request).activeException)
             note = ""
             await refreshVolumes()
         } catch {
@@ -574,7 +706,7 @@ final class AccessModel: ObservableObject {
         exceptionOperation = .ending
         defer { exceptionOperation = nil }
         do {
-            self.activeException = try await service.revoke(requestID: activeException.requestID).activeException
+            setActiveException(try await service.revoke(requestID: activeException.requestID).activeException)
             await refreshVolumes()
         } catch {
             errorMessage = error.localizedDescription

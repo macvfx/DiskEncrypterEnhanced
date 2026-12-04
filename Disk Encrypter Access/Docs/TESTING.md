@@ -338,6 +338,27 @@ Expected:
 - Refreshing history does not alter the active exception, disk mount, or audit file.
 - Help and About open as separate standard macOS windows.
 
+## 14. Volume list updates without Refresh
+
+Leave the main window open and do not click **Refresh** during this case.
+
+1. Insert a fictional test card or USB drive. Confirm it appears within about 2 seconds of mounting.
+2. Insert a disk with two or more partitions (or an APFS container with several volumes). Confirm all eligible volumes appear together.
+3. Select a volume, then eject it in Finder. Confirm it disappears at once and the selection clears. Eject another without selecting it and confirm the list updates.
+4. Rename a mounted test volume in Finder. Confirm the new name shows.
+5. Start a short exception. Confirm the volume shows as writable once the remount finishes.
+6. Click **End Now**. Confirm the volume shows **Read-only** again within about 5 seconds, without Refresh.
+7. Start a 5-minute exception and let it expire with the window open. Confirm the card goes away and the volume shows **Read-only** within about 15 seconds of the expiry time (the helper checks every 10 seconds).
+8. With the **History** window open, repeat step 6 or 7. Confirm the new record appears without clicking Refresh in History.
+9. Start an exception, then eject that volume. Confirm the card stays and says the volume is no longer mounted. Let it expire or click **End Now**, and confirm History records the volume as disconnected.
+10. Put the Mac to sleep, change the connected disks, wake it. Confirm the list matches what is mounted. Repeat by switching to another app, changing disks, and switching back.
+
+Expected:
+
+- No case needs **Refresh**; the button still works.
+- A burst of mounts updates the list once, without flicker or a stalled window.
+- The window never offers a volume that is no longer mounted.
+
 ## Failure hold and recovery
 
 If a volume remains writable unexpectedly:
@@ -377,5 +398,6 @@ If a volume remains writable unexpectedly:
 | Reboot | | | |
 | Standard-user rejection | | | |
 | History, Help, and About | | | |
+| Volume list updates without Refresh | | | |
 
 Do not mark the build accepted until all required cases have inspectable evidence. Helper registration, early revocation, automatic expiry, and one-volume isolation are release blockers.

@@ -21,10 +21,16 @@ struct ContentView: View {
                 .padding(.vertical, 12)
                 .background(.bar)
         }
-        .task { await model.refreshVolumes() }
+        .task {
+            // Mounts, ejects, renames, wake and app activation update the
+            // list without a click on Refresh.
+            VolumeChangeMonitor.shared.start(model: model)
+            await model.refreshVolumes()
+        }
         .task {
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
+                // Every 5 s, or every 2 s around an exception's expiry
+                try? await Task.sleep(nanoseconds: model.helperPollInterval)
                 await model.refreshHelperState()
             }
         }
@@ -42,7 +48,8 @@ struct ContentView: View {
             ActiveExceptionCard(
                 active: active,
                 operation: model.exceptionOperation,
-                unconfirmed: model.activeExceptionUnconfirmed
+                unconfirmed: model.activeExceptionUnconfirmed,
+                volumeMissing: model.activeExceptionVolumeIsMissing
             ) {
                 Task { await model.revokeException() }
             }
@@ -106,7 +113,7 @@ struct ContentView: View {
                     ContentUnavailableView(
                         "No eligible volumes",
                         systemImage: "externaldrive",
-                        description: Text("Connect an unencrypted external disk or insert a card, then refresh.")
+                        description: Text("Connect an unencrypted external disk or insert a card. It appears here when it mounts.")
                     )
                     .frame(minHeight: 120)
                 } else {
@@ -294,6 +301,7 @@ private struct ActiveExceptionCard: View {
     let active: ActiveException
     let operation: ExceptionOperation?
     let unconfirmed: Bool
+    let volumeMissing: Bool
     let revoke: () -> Void
 
     var body: some View {
@@ -310,6 +318,11 @@ private struct ActiveExceptionCard: View {
                             .font(.callout)
                         if unconfirmed {
                             Text("Last known state. The helper has not confirmed it since its status changed.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if volumeMissing {
+                            Text("The volume is no longer mounted. The exception stays until it ends or you click End Now.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

@@ -729,3 +729,203 @@ private struct NoDisksRunner: CommandRunning {
         return CommandOutput(status: 0, stdout: data, stderr: Data())
     }
 }
+
+// MARK: - Volume list refresh without Refresh (0.2.2)
+
+@MainActor
+final class VolumeRefreshTests: XCTestCase {
+    private let cardUUID = "11111111-2222-3333-4444-555555555555"
+    private let driveUUID = "66666666-7777-8888-9999-000000000000"
+
+    private func makeModel(_ disks: ScriptedDisksRunner, service: FakeService = FakeService(failuresBeforeSuccess: 0)) -> AccessModel {
+        let name = "VolumeRefreshTests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return AccessModel(
+            discovery: DiskutilVolumeDiscovery(runner: disks),
+            service: service,
+            currentUserIsAdmin: true,
+            defaults: defaults,
+            rescanDelay: 0,
+            remountSettleDelay: 0
+        )
+    }
+
+    private func exception(on volumeUUID: String) -> ActiveException {
+        let start = Date()
+        return ActiveException(
+            requestID: UUID(), volumeUUID: volumeUUID,
+            bsdName: "disk8s1", volumeName: "Example Media", fileSystem: "ExFAT",
+            note: "Export approved deliverables", requestedBy: "example-admin", requestingUID: 501,
+            startedAt: start, expiresAt: start.addingTimeInterval(900),
+            expiresAtEpoch: Int64(start.addingTimeInterval(900).timeIntervalSince1970),
+            status: .active, retryCount: 0, lastRetryAt: nil, lastError: nil,
+            cameraMediaStructureDetected: false
+        )
+    }
+
+    func testMountedVolumeAppearsAndIsSelectedWhenAlone() async {
+        let disks = ScriptedDisksRunner()
+        let model = makeModel(disks)
+        await model.rescanVolumes()
+        XCTAssertTrue(model.volumes.isEmpty)
+
+        disks.mount("disk8s1", name: "Example Media", uuid: cardUUID)
+        model.volumesMayHaveChanged()
+        await model.waitForScheduledRescans()
+        XCTAssertEqual(model.volumes.map(\.id), [cardUUID])
+        XCTAssertEqual(model.selectedVolumeID, cardUUID)
+    }
+
+    func testUnmountRemovesTheVolumeAtOnceAndClearsTheSelection() async {
+        let disks = ScriptedDisksRunner()
+        disks.mount("disk8s1", name: "Example Media", uuid: cardUUID)
+        disks.mount("disk9s1", name: "Shuttle", uuid: driveUUID)
+        let model = makeModel(disks)
+        await model.rescanVolumes()
+        model.selectedVolumeID = cardUUID
+
+        disks.unmount("disk8s1")
+        model.volumeDidUnmount(mountPoint: "/Volumes/Example Media/")
+        // Gone before any scan runs, so it cannot be requested
+        XCTAssertEqual(model.volumes.map(\.id), [driveUUID])
+        XCTAssertNotEqual(model.selectedVolumeID, cardUUID)
+
+        await model.waitForScheduledRescans()
+        XCTAssertEqual(model.volumes.map(\.id), [driveUUID])
+    }
+
+    func testBurstOfMountEventsScansOnce() async {
+        let disks = ScriptedDisksRunner()
+        let name = "VolumeRefreshTests.\(UUID().uuidString)"
+        let model = AccessModel(
+            discovery: DiskutilVolumeDiscovery(runner: disks),
+            service: FakeService(failuresBeforeSuccess: 0),
+            currentUserIsAdmin: true,
+            defaults: UserDefaults(suiteName: name)!,
+            rescanDelay: 200_000_000
+        )
+        disks.mount("disk8s1", name: "Card A", uuid: cardUUID)
+        disks.mount("disk8s2", name: "Card B", uuid: driveUUID)
+        for _ in 0..<5 { model.volumesMayHaveChanged() }
+        await model.waitForScheduledRescans()
+        XCTAssertEqual(disks.listCount, 1)
+        XCTAssertEqual(model.volumes.count, 2)
+    }
+
+    func testExceptionThatExpiresRescansTheDisks() async {
+        let disks = ScriptedDisksRunner()
+        disks.mount("disk8s1", name: "Example Media", uuid: cardUUID, writable: true)
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = exception(on: cardUUID)
+        let model = makeModel(disks, service: service)
+        await model.rescanVolumes()
+        await model.refreshHelperState()
+        XCTAssertNotNil(model.activeException)
+        XCTAssertEqual(model.volumes.first?.isReadOnly, false)
+
+        // The helper expired it and remounted the volume read-only
+        service.activeException = nil
+        disks.mount("disk8s1", name: "Example Media", uuid: cardUUID, writable: false)
+        await model.refreshHelperState()
+        await model.waitForScheduledRescans()
+        XCTAssertNil(model.activeException)
+        XCTAssertEqual(model.volumes.first?.isReadOnly, true)
+        XCTAssertEqual(model.exceptionEndCount, 1)
+    }
+
+    func testEndIsSeenWhenANewExceptionAlreadyReplacedTheOldOne() async {
+        let disks = ScriptedDisksRunner()
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = exception(on: cardUUID)
+        let model = makeModel(disks, service: service)
+        await model.refreshHelperState()
+
+        // A missed poll: the old exception ended and another started
+        service.activeException = exception(on: driveUUID)
+        await model.refreshHelperState()
+        await model.waitForScheduledRescans()
+        XCTAssertEqual(model.exceptionEndCount, 1)
+        XCTAssertGreaterThanOrEqual(disks.listCount, 1)
+    }
+
+    func testEjectedExceptionVolumeIsReportedMissing() async {
+        let disks = ScriptedDisksRunner()
+        disks.mount("disk8s1", name: "Example Media", uuid: cardUUID, writable: true)
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = exception(on: cardUUID)
+        let model = makeModel(disks, service: service)
+        await model.rescanVolumes()
+        await model.refreshHelperState()
+        XCTAssertFalse(model.activeExceptionVolumeIsMissing)
+
+        disks.unmount("disk8s1")
+        model.volumeDidUnmount(mountPoint: "/Volumes/Example Media")
+        await model.waitForScheduledRescans()
+        XCTAssertNotNil(model.activeException, "the helper still owns it")
+        XCTAssertTrue(model.activeExceptionVolumeIsMissing)
+    }
+
+    func testPollIsFasterNearExpiry() async {
+        let service = FakeService(failuresBeforeSuccess: 0)
+        let model = makeModel(ScriptedDisksRunner(), service: service)
+        XCTAssertEqual(model.helperPollInterval, 5_000_000_000)
+
+        let start = Date().addingTimeInterval(-899)
+        service.activeException = ActiveException(
+            requestID: UUID(), volumeUUID: cardUUID,
+            bsdName: "disk8s1", volumeName: "Example Media", fileSystem: "ExFAT",
+            note: "Export approved deliverables", requestedBy: "example-admin", requestingUID: 501,
+            startedAt: start, expiresAt: start.addingTimeInterval(900),
+            expiresAtEpoch: Int64(start.addingTimeInterval(900).timeIntervalSince1970),
+            status: .active, retryCount: 0, lastRetryAt: nil, lastError: nil,
+            cameraMediaStructureDetected: false
+        )
+        await model.refreshHelperState()
+        XCTAssertEqual(model.helperPollInterval, 2_000_000_000)
+    }
+}
+
+/// diskutil with volumes the test mounts and unmounts.
+private final class ScriptedDisksRunner: CommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var disks: [String: [String: Any]] = [:]
+    private var lists = 0
+
+    var listCount: Int { lock.withLock { lists } }
+
+    func mount(_ identifier: String, name: String, uuid: String, writable: Bool = false) {
+        let info: [String: Any] = [
+            "RemovableMediaOrExternalDevice": true,
+            "WholeDisk": false,
+            "BusProtocol": "USB",
+            "MountPoint": "/Volumes/\(name)",
+            "VolumeName": name,
+            "VolumeUUID": uuid,
+            "FilesystemName": "ExFAT",
+            "ParentWholeDisk": String(identifier[..<(identifier.lastIndex(of: "s") ?? identifier.endIndex)]),
+            "TotalSize": 64_000_000_000 as NSNumber,
+            "Writable": writable,
+        ]
+        lock.withLock { disks[identifier] = info }
+    }
+
+    func unmount(_ identifier: String) {
+        lock.withLock { _ = disks.removeValue(forKey: identifier) }
+    }
+
+    func run(_ executable: String, arguments: [String]) throws -> CommandOutput {
+        let plist: Any? = lock.withLock { () -> Any? in
+            if arguments.first == "list" {
+                lists += 1
+                return ["AllDisks": disks.keys.sorted()] as [String: Any]
+            }
+            guard let identifier = arguments.last else { return nil }
+            return disks[identifier]
+        }
+        // Like diskutil for a disk that went away between list and info
+        guard let plist else { return CommandOutput(status: 1, stdout: Data(), stderr: Data()) }
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        return CommandOutput(status: 0, stdout: data, stderr: Data())
+    }
+}

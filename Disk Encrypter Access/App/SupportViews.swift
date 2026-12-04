@@ -103,6 +103,10 @@ struct ExceptionHistoryView: View {
             }
         }
         .task { await reload() }
+        // An exception that ends while this window is open adds a record
+        .onChange(of: model.exceptionEndCount) {
+            Task { await reload() }
+        }
     }
 
     @ViewBuilder
