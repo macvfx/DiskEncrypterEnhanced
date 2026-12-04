@@ -92,6 +92,16 @@
 #                     - A built-in SD card slot can eject a card and still report
 #                       failure; eject is now judged by whether the card is
 #                       still mounted, so the card is reported as unmounted
+# v2.4.13 - 12/03/2026 - A failed encryption or conversion said the disk was
+#                       "read-only again" without checking. The notice now
+#                       states the measured result: read-only, taken offline,
+#                       or not confirmed (stop writing and eject it)
+#                     - "Taken offline" after a failed read-only mount is now
+#                       checked: a disk still mounted is read back instead
+#                     - After a failed conversion the disk is looked up again,
+#                       because a partial conversion can change its identifier
+#                     - The LaunchDaemon also runs when the exception file
+#                       changes, and every 5 minutes instead of 15
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -743,9 +753,13 @@ readSettingsFile(){
     placeholderPasswordConfirm=$( readSetting placeholderPasswordConfirm "Enter the same password again" )
     hintContainsPasswordMessage=$( readSetting hintContainsPasswordMessage "### Hint not saved\n\nThe hint contained the password, and anyone holding the disk can read its hint. The disk is being encrypted without a hint." )
     encryptionStartedMessage=$( readSetting encryptionStartedMessage "### Encryption started\n\n**{name}** is being encrypted in the background. You can keep using it while that finishes; a large disk can take a while." )
-    encryptionFailedMessage=$( readSetting encryptionFailedMessage "### Encryption didn't start\n\n**{name}** was not encrypted and is read-only again. Plug it back in to try again." )
+    # Failure headings say only what failed; the measured protection result is
+    # added when the notice is shown (recover_after_failed_operation).
+    defaultEncryptionFailedMessage="### Encryption did not complete\n\n**{name}** could not be encrypted. Plug it back in to try again."
+    encryptionFailedMessage=$( readSetting encryptionFailedMessage "$defaultEncryptionFailedMessage" )
     conversionWorkingMessage=$( readSetting conversionWorkingMessage "### Converting to APFS\n\n**{name}** is being converted to APFS, keeping its files. Encryption starts as soon as this finishes. Don't unplug the disk." )
-    conversionFailedMessage=$( readSetting conversionFailedMessage "### Conversion didn't finish\n\n**{name}** could not be converted to APFS, so it was not encrypted. It is read-only again." )
+    defaultConversionFailedMessage="### Conversion did not complete\n\n**{name}** could not be converted to APFS, so it was not encrypted."
+    conversionFailedMessage=$( readSetting conversionFailedMessage "$defaultConversionFailedMessage" )
     workingButtonLabel=$( readSetting workingButtonLabel "Hide" )
     passwordMismatchMessage=$( readSetting passwordMismatchMessage "### Passwords didn't match\n\nThe disk was not encrypted and stays read-only. Plug it back in to try again." )
     secondaryButtonLabelPassword=$( readSetting secondaryButtonLabelPassword "Keep Read-Only" )
@@ -1085,11 +1099,14 @@ mountReadOnly() {
     log_operation "diskutil mount readOnly" "$VolumeID"
     [[ "$DRY_RUN" == "yes" ]] && return 0
 
+    # Where it is mounted now, so "gone" can be checked against the mount table.
+    local mountedAt
+    mountedAt=$(volume_mount_point "$VolumeID")
+
     # Unmount only this volume; unmountDisk would also unmount its siblings.
     if ! unmount_volume_with_retries "$VolumeID"; then
         record_enforcement_failure "$VolumeID" "busy: could not unmount"
-        local mountedAt
-        mountedAt=$(volume_mount_point "$VolumeID")
+        [[ -z "$mountedAt" ]] && mountedAt=$(volume_mount_point "$VolumeID")
         # Judge the eject by its result, not its exit code: a built-in SD card
         # slot can eject the card and still report a failure.
         diskutil eject "$VolumeID" >/dev/null 2>&1
@@ -1107,10 +1124,15 @@ mountReadOnly() {
     fi
 
     if ! diskutil mount readOnly "$VolumeID"; then
-        log_warn "Left $VolumeID ($volumeName) unmounted: the read-only mount failed, so nothing can be written to it"
-        record_enforcement_failure "$VolumeID" "left unmounted: read-only mount failed"
-        DISCONNECTED_VOLUMES+=("$volumeName")
-        return 2
+        # A failed command is not proof either: something may have mounted it
+        # again. Only a volume that is really gone counts as taken offline.
+        if volume_gone_from "$VolumeID" "$mountedAt"; then
+            log_warn "Left $VolumeID ($volumeName) unmounted: the read-only mount failed, so nothing can be written to it"
+            record_enforcement_failure "$VolumeID" "left unmounted: read-only mount failed"
+            DISCONNECTED_VOLUMES+=("$volumeName")
+            return 2
+        fi
+        log_warn "The read-only mount of $VolumeID ($volumeName) failed but it is still mounted; reading its state back"
     fi
 
     # A successful command is not proof: read the mount state back.
@@ -1119,7 +1141,9 @@ mountReadOnly() {
     if [[ "$writable" != "false" ]]; then
         log_error "$VolumeID ($volumeName) is not confirmed read-only after mounting (WritableVolume=${writable:-unknown})"
         record_enforcement_failure "$VolumeID" "not confirmed read-only"
-        if unmount_volume_with_retries "$VolumeID"; then
+        local mountedNow
+        mountedNow=$(volume_mount_point "$VolumeID")
+        if unmount_volume_with_retries "$VolumeID" && volume_gone_from "$VolumeID" "${mountedNow:-$mountedAt}"; then
             log_warn "Left $VolumeID ($volumeName) unmounted because it mounted writable"
             DISCONNECTED_VOLUMES+=("$volumeName")
             return 2
@@ -1129,6 +1153,49 @@ mountReadOnly() {
 
     log_info "Verified $VolumeID ($volumeName) is mounted read-only"
     return 0
+}
+
+# After a failed encryption or conversion the volume was left writable for
+# the operation: protect it again, then tell the user what was measured, not
+# what was hoped. Returns mountReadOnly's result (0, 1 or 2).
+#   $3 the failure message setting, $4 its default
+recover_after_failed_operation() {
+    local vol=$1 name=$2 message=$3 defaultMessage=$4 rc ending
+    mountReadOnly "$vol" "$name"; rc=$?
+    case "$rc" in
+        0) ending="It is read-only again." ;;
+        2) ending="It was taken offline to protect it. Unplug it and plug it back in to use it read-only." ;;
+        *) ending="Read-only protection could not be confirmed. Stop writing to it and eject it."
+           log_error "Protection not confirmed for $vol ($name) after a failed operation"
+           record_enforcement_failure "$vol" "not confirmed after failed operation" ;;
+    esac
+    # Settings written for older versions may claim "read-only again". Use
+    # them only when that is true; otherwise show the default heading.
+    if [[ "$message" == *"read-only again"* ]]; then
+        if (( rc == 0 )); then
+            ending=""
+        else
+            log_warn "The custom failure message says read-only again, which is not true for $vol; showing the default message"
+            message=$defaultMessage
+        fi
+    fi
+    log_info "Failure notice for $vol ($name): protection result $rc"
+    show_notice "$(fill_name "$message" "$name")${ending:+\n\n$ending}" 300
+    return "$rc"
+}
+
+# A partial APFS conversion can leave the volume under a new container, so the
+# old identifier may name a physical store, not the volume. Sets
+# PROTECT_VOLUME_ID to the identifier to protect: the converted volume when a
+# container exists. (A variable, not output: the log functions print to stdout.)
+volume_after_failed_conversion() {
+    local diskID=$1 volumeID=$2 container
+    container=$(diskutil list "$diskID" 2>/dev/null | /usr/bin/grep -o 'Container disk[0-9]*' | /usr/bin/awk 'NR==1 {print $2}')
+    PROTECT_VOLUME_ID=$volumeID
+    if [[ -n "$container" ]]; then
+        log_warn "Conversion of $volumeID failed but left APFS container $container; protecting ${container}s1"
+        PROTECT_VOLUME_ID="${container}s1"
+    fi
 }
 
 # After a dialog for a volume that could not be made read-only, try once more:
@@ -1285,8 +1352,8 @@ processAPFSDisk() {
                 clear_encrypting
                 if [[ "$DRY_RUN" != "yes" ]]; then
                     # It was mounted writable to be encrypted: protect it again
-                    mountReadOnly "$VolumeID" "$volumeName"
-                    show_notice "$(fill_name "$encryptionFailedMessage" "$volumeName")" 300
+                    recover_after_failed_operation "$VolumeID" "$volumeName" \
+                        "$encryptionFailedMessage" "$defaultEncryptionFailedMessage"
                 fi
                 return 1
             fi
@@ -1444,8 +1511,8 @@ processHFSDisk() {
                     log_error "Encryption failed for $NewVolumeID"
                     clear_encrypting
                     if [[ "$DRY_RUN" != "yes" ]]; then
-                        mountReadOnly "$NewVolumeID" "$volumeName"
-                        show_notice "$(fill_name "$encryptionFailedMessage" "$volumeName")" 300
+                        recover_after_failed_operation "$NewVolumeID" "$volumeName" \
+                            "$encryptionFailedMessage" "$defaultEncryptionFailedMessage"
                     fi
                     return 1
                 fi
@@ -1453,8 +1520,9 @@ processHFSDisk() {
                 log_error "APFS conversion failed"
                 clear_encrypting
                 if [[ "$DRY_RUN" != "yes" ]]; then
-                    mountReadOnly "$VolumeID" "$volumeName"
-                    show_notice "$(fill_name "$conversionFailedMessage" "$volumeName")" 300
+                    volume_after_failed_conversion "$DiskID" "$VolumeID"
+                    recover_after_failed_operation "$PROTECT_VOLUME_ID" "$volumeName" \
+                        "$conversionFailedMessage" "$defaultConversionFailedMessage"
                 fi
                 return 1
             fi
@@ -1758,7 +1826,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.12 (Hardened enforcement)"
+    log_info "Version: 2.4.13 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"

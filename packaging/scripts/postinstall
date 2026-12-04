@@ -2,7 +2,7 @@
 
 set -u
 
-version="2.4.12"
+version="2.4.13"
 label="com.custom.diskencrypter"
 legacy_label="com.custom.diskencrypter.volumewatcher"
 script_path="/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh"

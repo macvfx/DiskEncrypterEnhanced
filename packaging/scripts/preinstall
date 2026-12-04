@@ -8,7 +8,7 @@ state_file="/var/db/DiskEncrypter/active-exception.plist"
 # Never replace or unload enforcement while the helper is responsible for a
 # timed writable exception. Munki can retry after the exception has ended.
 if [[ -e "$state_file" ]]; then
-    echo "DiskEncrypter 2.4.12 update deferred: an exception state file is present." >&2
+    echo "DiskEncrypter 2.4.13 update deferred: an exception state file is present." >&2
     exit 75
 fi
 

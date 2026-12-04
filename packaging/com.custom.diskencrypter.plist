@@ -11,11 +11,12 @@
     <key>WatchPaths</key>
     <array>
         <string>/Volumes</string>
+        <string>/var/db/DiskEncrypter/active-exception.plist</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
     <key>StartInterval</key>
-    <integer>900</integer>
+    <integer>300</integer>
     <key>AbandonProcessGroup</key>
     <true/>
     <key>KeepAlive</key>

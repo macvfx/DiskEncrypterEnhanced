@@ -18,7 +18,8 @@ for fn in prepare_state_dir valid_tracking_entry tracking_file_is_trusted \
           unmount_volume_with_retries volume_mount_point volume_gone_from mountReadOnly \
           acquire_lock_dir release_lock with_pending_lock valid_pending_entry \
           pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count \
-          fill_name mark_encrypting clear_encrypting is_being_encrypted; do
+          fill_name mark_encrypting clear_encrypting is_being_encrypted \
+          recover_after_failed_operation volume_after_failed_conversion; do
     eval "$(extract "$fn")"
 done
 
@@ -148,19 +149,28 @@ check "stdin passphrase used for all four calls" "$(grep -cE 'printf .%s. "\$Pas
 # 11. Read-only step fails closed. A stand-in diskutil simulates each outcome;
 #     no real disk is touched.
 calls="$work/diskutil-calls"
+# Mount state lives in a file: diskutil often runs in a $( ) subshell.
+mounted="$work/fake-mounted"
 diskutil() {
     if [[ "$1 $2" == "unmount force" ]]; then echo force >> "$calls"; [[ $FAKE_FORCE == ok ]]; return; fi
     case "$1" in
         unmount) echo unmount >> "$calls"
-                 (( $(grep -c '^unmount$' "$calls") > FAKE_BUSY )) || { echo "dissented by PID 1 (test)"; return 1; } ;;
+                 (( $(grep -c '^unmount$' "$calls") > FAKE_BUSY )) || { echo "dissented by PID 1 (test)"; return 1; }
+                 [[ ${FAKE_STICKY:-no} == yes ]] || echo no > "$mounted" ;;   # sticky: reports success, stays mounted
         eject)   echo eject >> "$calls"
                  case $FAKE_EJECT in
-                     ok) FAKE_MOUNTED=no; return 0 ;;
-                     gone) FAKE_MOUNTED=no; return 1 ;;   # ejected, but reports failure
+                     ok) echo no > "$mounted"; return 0 ;;
+                     gone) echo no > "$mounted"; return 1 ;;   # ejected, but reports failure
                      *) return 1 ;;
                  esac ;;
-        mount)   echo mount >> "$calls"; [[ $FAKE_MOUNT == ok ]] ;;
-        info)    mp=""; [[ $FAKE_MOUNTED == yes ]] && mp="/Volumes/DiskEncrypterTestCard-$$"
+        mount)   echo mount >> "$calls"
+                 case $FAKE_MOUNT in
+                     ok) echo yes > "$mounted"; return 0 ;;
+                     failmounted) echo yes > "$mounted"; return 1 ;;   # fails, but it is mounted anyway
+                     *) return 1 ;;
+                 esac ;;
+        list)    [[ -n ${FAKE_CONTAINER:-} ]] && echo "   Physical Store disk9s2 -> Container $FAKE_CONTAINER" ;;
+        info)    mp=""; [[ $(cat "$mounted") == yes ]] && mp="/Volumes/DiskEncrypterTestCard-$$"
                  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>WritableVolume</key><%s/><key>MountPoint</key><string>%s</string></dict></plist>' "$FAKE_WRITABLE" "$mp" ;;
     esac
 }
@@ -171,8 +181,8 @@ DRY_RUN="no"
 READONLY_RETRY_ATTEMPTS=10
 # shellcheck disable=SC2034
 READONLY_RETRY_DELAY=0
-ro() {   # busy-count eject mount writable force
-    : > "$calls"; FAKE_BUSY=$1; FAKE_EJECT=$2; FAKE_MOUNT=$3; FAKE_WRITABLE=$4; FAKE_MOUNTED=yes
+ro() {   # busy-count eject mount writable force [sticky]
+    : > "$calls"; FAKE_BUSY=$1; FAKE_EJECT=$2; FAKE_MOUNT=$3; FAKE_WRITABLE=$4; echo yes > "$mounted"; FAKE_STICKY=${6:-no}
     # shellcheck disable=SC2034
     forceUnmountOnFailure=$5; FAKE_FORCE=ok
     mountReadOnly disk9s1 Card >/dev/null 2>&1; echo $?
@@ -186,6 +196,52 @@ check "eject reports failure but card is gone (built-in SD slot): taken offline"
 check "busy until the end, force allowed: forced, then read-only" "$(ro 99 fail ok false yes)" "0"
 check "read-only mount fails: left unmounted" "$(ro 0 fail fail false no)" "2"
 check "mounts writable anyway: unmounted again" "$(ro 0 fail ok true no)" "2"
+check "read-only mount fails but it is mounted writable: not taken offline" "$(ro 0 fail failmounted true no yes)" "1"
+check "read-only mount fails but it is mounted read-only: verified" "$(ro 0 fail failmounted false no)" "0"
+check "read-only mount fails, mounted writable, unmount works: taken offline" "$(ro 0 fail failmounted true no)" "2"
+check "mounts writable, unmount reports success but it stays: still writable" "$(ro 0 fail ok true no yes)" "1"
+
+# 11b. After a failed encryption or conversion, the notice states the measured
+#      result, never an assumed "read-only again".
+notice="$work/notice"
+show_notice() { printf '%s' "$1" > "$notice"; }
+log_operation() { :; }
+fail_msg="### Encryption did not complete\n\n**{name}** could not be encrypted."
+old_msg="### Old\n\n**{name}** was not encrypted and is read-only again."
+recover() {   # message busy eject mount writable [sticky]
+    : > "$calls"; FAKE_BUSY=$2; FAKE_EJECT=$3; FAKE_MOUNT=$4; FAKE_WRITABLE=$5; echo yes > "$mounted"; FAKE_STICKY=${6:-no}
+    # shellcheck disable=SC2034
+    forceUnmountOnFailure=no
+    recover_after_failed_operation disk9s1 Card "$1" "$fail_msg" >/dev/null 2>&1; echo $?
+}
+check "failure, then read-only: result 0" "$(recover "$fail_msg" 0 fail ok false)" "0"
+check "  ...notice says read-only again" "$(grep -c 'It is read-only again.' "$notice")" "1"
+check "  ...and names the disk" "$(grep -c '"Card"\*\* could not be encrypted' "$notice")" "1"
+check "failure, then ejected: result 2" "$(recover "$fail_msg" 99 ok ok false)" "2"
+check "  ...notice says taken offline" "$(grep -c 'taken offline' "$notice")" "1"
+check "  ...and not read-only again" "$(grep -c 'read-only again' "$notice")" "0"
+check "failure, then still writable: result 1" "$(recover "$fail_msg" 99 fail ok false)" "1"
+check "  ...notice says not confirmed, eject it" "$(grep -c 'could not be confirmed. Stop writing to it and eject it.' "$notice")" "1"
+check "  ...and not read-only again" "$(grep -c 'read-only again' "$notice")" "0"
+check "old 'read-only again' message, still writable: default shown" "$(recover "$old_msg" 99 fail ok false; grep -c 'read-only again' "$notice")" "1
+0"
+check "old 'read-only again' message, read-only: used, no second line" "$(recover "$old_msg" 0 fail ok false >/dev/null; grep -o 'read-only again' "$notice" | wc -l | tr -d ' ')" "1"
+check "default failure messages never claim read-only" "$(grep -E '^ *default(Encryption|Conversion)FailedMessage=' "$script" | grep -c 'read-only')" "0"
+check "no failure branch shows a notice without measuring" "$(grep -c 'show_notice "$(fill_name "$\(encryption\|conversion\)FailedMessage' "$script")" "0"
+
+# 11c. After a failed conversion the converted volume is protected if a
+#      container was left; otherwise the original identifier.
+FAKE_CONTAINER=disk12; volume_after_failed_conversion disk9 disk9s2 >/dev/null
+check "partial conversion: protect the container's volume" "$PROTECT_VOLUME_ID" "disk12s1"
+FAKE_CONTAINER=""; volume_after_failed_conversion disk9 disk9s2 >/dev/null
+check "no container: protect the original volume" "$PROTECT_VOLUME_ID" "disk9s2"
+
+# 11d. The LaunchDaemon re-checks within seconds of an exception change and at
+#      least every 5 minutes.
+daemon="$repo_root/packaging/com.custom.diskencrypter.plist"
+check "daemon watches the exception file" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/var/db/DiskEncrypter/active-exception.plist</string>')" "1"
+check "daemon still watches /Volumes" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/Volumes</string>')" "1"
+check "daemon runs every 5 minutes" "$(/usr/bin/plutil -extract StartInterval raw -o - "$daemon")" "300"
 
 # 12. Pending-dialog queue: protection adds, the dialog worker takes in order.
 rm -rf "$STATE_DIR"

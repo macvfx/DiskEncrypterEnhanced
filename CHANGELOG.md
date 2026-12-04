@@ -1,6 +1,13 @@
 # Changelog
 
-Newest first. The current release is 2.4.12 (`RELEASE-NOTES-2.4.12.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
+Newest first. The current release is 2.4.13 (`RELEASE-NOTES-2.4.13.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
+
+## 2.4.13 (not yet released)
+- **FIXED:** When encryption or conversion failed, the notice said the disk was "read-only again" without checking. Cause: the failure branches ignored `mountReadOnly`'s result and showed a fixed message, so a disk that stayed writable, or was taken offline, was described as read-only. The notice now adds the measured result: read-only again, taken offline, or "Read-only protection could not be confirmed. Stop writing to it and eject it." The last case is logged as an error and recorded for the inventory checks.
+- **CHANGED:** The default `encryptionFailedMessage` and `conversionFailedMessage` now say only what failed; the script adds the result line. A custom message that still says "read-only again" is used only when that is true; otherwise the default is shown and a warning is logged.
+- **FIXED:** When the read-only mount failed, the disk was reported as "taken offline" without checking. Cause: `mountReadOnly` trusted the failed mount command. If the volume is still mounted (something mounted it again), its state is now read back: read-only counts as protected, writable is unmounted again and checked, and anything unproven returns "still writable". The "unmounted again" path also checks that the volume is really gone.
+- **FIXED:** After a failed HFS+ conversion the original identifier was protected, which a partial conversion can turn into an APFS physical store. If the disk now has an APFS container, its volume is protected instead.
+- **CHANGED:** The LaunchDaemon also runs when `/var/db/DiskEncrypter/active-exception.plist` changes, so a revoked or expired Disk Encrypter Access exception is enforced within seconds, and the periodic pass is every 5 minutes instead of 15 (`StartInterval` 300). The LaunchDaemon changed: install the package.
 
 ## 2.4.12 (released 2 December 2026)
 - **FIXED:** HFS+ and ExFAT/FAT/NTFS disks never got a dialog in 2.4.11. Cause: discovery gives their physical disk as `/dev/diskN`, and the dialog queue's validation accepted only `diskN`, so the entry was rejected ("Not queuing a dialog … unexpected volume details"). The tests had used `diskN` only. Identifiers are now stored without `/dev/`; a test uses the real form.

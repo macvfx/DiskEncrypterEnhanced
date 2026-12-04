@@ -1,8 +1,16 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.12
-- **Date:** December 2, 2026
+- **Version:** 2.4.13
+- **Date:** December 3, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.13
+
+- When encryption or conversion fails, the notice now says what actually happened to the disk: read-only again, taken offline, or that protection could not be confirmed and it should be ejected. Before, it always said "read-only again".
+- "Taken offline" is now checked, and a partly converted HFS+ disk is found again before it is protected.
+- Enforcement runs within seconds of a Disk Encrypter Access exception being revoked or expiring, and every 5 minutes instead of 15. The LaunchDaemon changed, so install the package.
+
+Full notes: `RELEASE-NOTES-2.4.13.md`.
 
 ## What's New in 2.4.12
 
@@ -55,7 +63,7 @@ DiskEncrypter and Disk Encrypter Access share the protected exception-state cont
 
 | Component | Release tags | Current release | Purpose |
 |---|---|---|---|
-| DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, … | [`2.4.12`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.12) | Installs the enforcement script and LaunchDaemon. |
+| DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, `2.4.13`, … | [`2.4.13`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.13) | Installs the enforcement script and LaunchDaemon. |
 | Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | [`access-v0.1.7`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/access-v0.1.7) | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
 
 Install DiskEncrypter before using the Access app. The Access app does not replace or globally unload the enforcement daemon.
@@ -79,7 +87,7 @@ Deploy settings as a configuration profile for the preference domain `com.custom
 Check the package's SHA-256 against the release notes, then install it with your MDM (Munki, SimpleMDM) or locally:
 
 ```bash
-sudo installer -pkg DiskEncrypter_Enhanced_v2.4.12.pkg -target /
+sudo installer -pkg DiskEncrypter_Enhanced_v2.4.13.pkg -target /
 ```
 
 The package installs the script and LaunchDaemon, removes an old manual install's job, clears a disabled override, starts the daemon and confirms it is running the installed script. It defers while a Disk Encrypter Access exception is active.

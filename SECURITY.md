@@ -8,8 +8,8 @@ Security fixes are provided for the latest published DiskEncrypter installer and
 
 | Component | Supported release |
 |---|---|
-| DiskEncrypter | 2.4.12 |
-| Disk Encrypter Access | 0.1.0 |
+| DiskEncrypter | 2.4.13 |
+| Disk Encrypter Access | 0.1.7 |
 
 Older releases may be evaluated when a report also affects the current release, but they are not independently supported.
 
