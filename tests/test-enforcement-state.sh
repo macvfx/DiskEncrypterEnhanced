@@ -243,6 +243,14 @@ check "daemon watches the exception file" "$(/usr/bin/plutil -extract WatchPaths
 check "daemon still watches /Volumes" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/Volumes</string>')" "1"
 check "daemon runs every 5 minutes" "$(/usr/bin/plutil -extract StartInterval raw -o - "$daemon")" "300"
 
+# 11e. The package caps the logs: newsyslog rotates both at 1 MB, 5 copies.
+rotation="$repo_root/packaging/com.custom.diskencrypter.newsyslog.conf"
+check "rotation rule covers the main log" "$(grep -cE '^/var/log/diskencrypter.log +root:wheel +644 +5 +1024 +\* +NJ$' "$rotation")" "1"
+check "rotation rule covers the error log" "$(grep -cE '^/var/log/diskencrypter_error.log +root:wheel +644 +5 +1024 +\* +NJ$' "$rotation")" "1"
+check "package installs the rotation rule" "$(grep -c 'private/etc/newsyslog.d/com.custom.diskencrypter.conf' "$repo_root/packaging/build-pkg.sh")" "3"
+check "postinstall sets the rule's owner and mode" "$(grep -c 'rotation_conf' "$repo_root/packaging/scripts/postinstall")" "3"
+check "uninstall removes the rotation rule" "$(grep -c 'newsyslog.d/com.custom.diskencrypter.conf' "$repo_root/uninstall_launchdaemon.sh")" "1"
+
 # 12. Pending-dialog queue: protection adds, the dialog worker takes in order.
 rm -rf "$STATE_DIR"
 PENDING_FILE="$STATE_DIR/pending-dialogs.txt"

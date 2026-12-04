@@ -8,6 +8,7 @@ script_dir="$(cd "$(dirname "$0")" && pwd)"
 repo_root="$(cd "$script_dir/.." && pwd)"
 source_script="$repo_root/DiskEncrypter_Enhanced-NO-ERASE.sh"
 launchdaemon="$script_dir/com.custom.diskencrypter.plist"
+log_rotation="$script_dir/com.custom.diskencrypter.newsyslog.conf"
 installer_scripts="$script_dir/scripts"
 output_dir="${1:-$repo_root/release/2.4.13}"
 signing_identity="${DEVELOPER_ID_INSTALLER:-}"
@@ -20,7 +21,7 @@ if [[ -z "$signing_identity" ]]; then
     exit 2
 fi
 
-for required in "$source_script" "$launchdaemon" "$installer_scripts/preinstall" "$installer_scripts/postinstall"; do
+for required in "$source_script" "$launchdaemon" "$log_rotation" "$installer_scripts/preinstall" "$installer_scripts/postinstall"; do
     [[ -f "$required" ]] || { echo "Missing required file: $required" >&2; exit 2; }
 done
 
@@ -48,6 +49,7 @@ expanded="$build_root/expanded"
 /bin/mkdir -p \
     "$payload/Library/Application Support/Custom" \
     "$payload/Library/LaunchDaemons" \
+    "$payload/private/etc/newsyslog.d" \
     "$output_dir"
 
 COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr \
@@ -58,6 +60,11 @@ COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr \
     "$payload/Library/LaunchDaemons/com.custom.diskencrypter.plist"
 /bin/chmod 755 "$payload/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh"
 /bin/chmod 644 "$payload/Library/LaunchDaemons/com.custom.diskencrypter.plist"
+# Log rotation: the LaunchDaemon runs every 5 minutes, so its logs need a cap.
+COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr \
+    "$log_rotation" \
+    "$payload/private/etc/newsyslog.d/com.custom.diskencrypter.conf"
+/bin/chmod 644 "$payload/private/etc/newsyslog.d/com.custom.diskencrypter.conf"
 
 /usr/bin/pkgbuild \
     --root "$payload" \
@@ -88,6 +95,10 @@ COPYFILE_DISABLE=1 /usr/bin/ditto --norsrc --noextattr \
 /usr/bin/grep -R -q "version=\"$version\"" "$expanded"
 if /usr/bin/find "$expanded" -name '._*' -print -quit | /usr/bin/grep -q .; then
     echo "AppleDouble files were found in the finished package." >&2
+    exit 1
+fi
+if ! /usr/bin/find "$expanded" -path '*/private/etc/newsyslog.d/com.custom.diskencrypter.conf' -print -quit | /usr/bin/grep -q .; then
+    echo "The log rotation rule is missing from the finished package." >&2
     exit 1
 fi
 if /usr/bin/find "$expanded" -path '*/Library/Managed Preferences/*' -print -quit | /usr/bin/grep -q .; then

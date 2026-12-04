@@ -20,6 +20,7 @@ PKG_ID="com.custom.diskencrypter"
 INSTALL_DIR="/Library/Application Support/Custom"
 LAUNCHDAEMON_DIR="/Library/LaunchDaemons"
 LOG_DIR="/var/log"
+ROTATION_CONF="/private/etc/newsyslog.d/com.custom.diskencrypter.conf"
 
 echo -e "${GREEN}========================================${NC}"
 echo -e "${GREEN}DiskEncrypter LaunchDaemon Uninstaller${NC}"
@@ -62,6 +63,12 @@ for label in "${LABELS[@]}"; do
     fi
 done
 
+# Log rotation rule installed by the 2.4.13 package and later
+if [[ -f "$ROTATION_CONF" ]]; then
+    rm "$ROTATION_CONF"
+    echo -e "${GREEN}✓ Removed log rotation rule${NC}"
+fi
+
 # Forget the installer package receipt, if it was installed from the pkg
 if pkgutil --pkg-info "$PKG_ID" &>/dev/null; then
     pkgutil --forget "$PKG_ID" >/dev/null
@@ -88,11 +95,15 @@ echo ""
 # Archive logs
 echo -e "${YELLOW}Step 4/4: Handling log files...${NC}"
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
-if [[ -f "$LOG_DIR/diskencrypter.log" ]] || [[ -f "$LOG_DIR/diskencrypter_error.log" ]]; then
+shopt -s nullglob
+rotated=("$LOG_DIR"/diskencrypter.log.*.bz2 "$LOG_DIR"/diskencrypter_error.log.*.bz2)
+shopt -u nullglob
+if [[ -f "$LOG_DIR/diskencrypter.log" ]] || [[ -f "$LOG_DIR/diskencrypter_error.log" ]] || (( ${#rotated[@]} )); then
     echo "Archiving log files to ~/diskencrypter_logs_$TIMESTAMP/"
     mkdir -p ~/diskencrypter_logs_$TIMESTAMP
     [[ -f "$LOG_DIR/diskencrypter.log" ]] && mv "$LOG_DIR/diskencrypter.log" ~/diskencrypter_logs_$TIMESTAMP/
     [[ -f "$LOG_DIR/diskencrypter_error.log" ]] && mv "$LOG_DIR/diskencrypter_error.log" ~/diskencrypter_logs_$TIMESTAMP/
+    (( ${#rotated[@]} )) && mv "${rotated[@]}" ~/diskencrypter_logs_$TIMESTAMP/
     echo -e "${GREEN}✓ Logs archived to ~/diskencrypter_logs_$TIMESTAMP/${NC}"
 else
     echo -e "${YELLOW}⚠ No log files found${NC}"

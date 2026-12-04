@@ -9,6 +9,7 @@
 - When encryption or conversion fails, the notice now says what actually happened to the disk: read-only again, taken offline, or that protection could not be confirmed and it should be ejected. Before, it always said "read-only again".
 - "Taken offline" is now checked, and a partly converted HFS+ disk is found again before it is protected.
 - Enforcement runs within seconds of a Disk Encrypter Access exception being revoked or expiring, and every 5 minutes instead of 15. The LaunchDaemon changed, so install the package.
+- The logs are rotated at 1 MB, keeping 5 compressed copies.
 
 Full notes: `RELEASE-NOTES-2.4.13.md`.
 
@@ -42,7 +43,7 @@ Full notes: `RELEASE-NOTES-2.4.11.md`. Earlier versions and the detailed per-bui
 DiskEncrypterEnhanced/
 ├── DiskEncrypter_Enhanced-NO-ERASE.sh     # Enforcement script (installed as DiskEncrypter_Enhanced.sh)
 ├── com.custom.diskencrypter.plist         # Example managed-preferences settings
-├── packaging/                             # Installer package: LaunchDaemon, pre/postinstall, build script
+├── packaging/                             # Installer package: LaunchDaemon, log rotation, pre/postinstall, build script
 ├── tests/                                 # Shell tests (run: /bin/bash tests/test-enforcement-state.sh)
 ├── inventory/                             # Read-only SimpleMDM checks (start with check-enforcement-status.sh)
 ├── docs/                                  # Design notes (native migration options)
@@ -192,8 +193,8 @@ sudo bash uninstall_launchdaemon.sh
 
 Works for both the installer package and the old manual install. This will:
 - Unload the LaunchDaemon (either label) and clear any disabled flag
-- Remove the LaunchDaemon plist(s), the installed script and the package receipt
-- Archive log files to `~/diskencrypter_logs_<timestamp>/`
+- Remove the LaunchDaemon plist(s), the log rotation rule, the installed script and the package receipt
+- Archive log files, rotated ones included, to `~/diskencrypter_logs_<timestamp>/`
 
 Settings in `/Library/Managed Preferences/` are left in place, since they may be managed by MDM.
 
