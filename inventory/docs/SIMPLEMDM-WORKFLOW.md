@@ -6,7 +6,7 @@
 
 Identify Macs with the approved 2.4.13 no-erase enforcement payload and distinguish version drift from daemon/configuration problems. Keep the optional Access app in a separate assignment and acceptance track. Fleet counts are unknown until devices return results.
 
-A launchd job can be loaded while its process is idle or exited: DiskEncrypter runs when `/Volumes` changes, at load, every 5 minutes, and when the exception file changes (from 2.4.13; every 15 minutes in 2.4.11 and 2.4.12); dialogs run in a separate background process. Do not require a continuously present PID. The supplied health check observes registration and configuration; it does not inspect all runtime failures or prove disk protection.
+A launchd job can be loaded while its process is idle or exited: DiskEncrypter runs when a file system is mounted, at load, every 5 minutes, and when the exception file changes (from 2.4.13; 2.4.11 and 2.4.12 ran when `/Volumes` changed and every 15 minutes); dialogs run in a separate background process. Do not require a continuously present PID. The supplied health check observes registration and configuration; it does not inspect all runtime failures or prove disk protection.
 
 ## Roles and evidence
 

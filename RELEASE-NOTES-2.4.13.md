@@ -8,6 +8,8 @@ This release makes failure notices tell the truth and enforces the end of a Disk
 - **"Taken offline" is now checked.** If the read-only mount failed, the disk was reported as unmounted without looking. Now a disk that is still mounted has its state read back: read-only is fine, writable is unmounted again and checked.
 - **A partly converted HFS+ disk is found again.** A failed conversion can leave the disk under a new APFS container; that volume is the one made read-only.
 
+- **Enforcement no longer runs every 10 seconds while a disk is busy.** The LaunchDaemon watched `/Volumes`, and launchd fires such a watch for any write inside any mounted volume, so iCloud or a backup writing to an external disk kept the script running every 10 seconds. It now starts when a disk is mounted instead.
+
 ## Changes
 
 - The default `encryptionFailedMessage` and `conversionFailedMessage` now say only what failed; the result line is added by the script. A custom message that still says "read-only again" is shown only when that is true; otherwise the default is shown and a warning is logged.
@@ -25,4 +27,4 @@ Package receipt `com.custom.diskencrypter` version `2.4.13`. macOS 15 or later.
 
 SHA-256 for `DiskEncrypter_Enhanced_v2.4.13.pkg`:
 
-`bc22aebc0ca2f19f843f6199ae3750463c0f2ff6a9b9e323febba016a1a30d3a`
+`6a04a87e11a66a3bb6efd01f04ba79397d000ea231876b393032428e812d1bc4`

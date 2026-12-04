@@ -236,11 +236,14 @@ check "partial conversion: protect the container's volume" "$PROTECT_VOLUME_ID" 
 FAKE_CONTAINER=""; volume_after_failed_conversion disk9 disk9s2 >/dev/null
 check "no container: protect the original volume" "$PROTECT_VOLUME_ID" "disk9s2"
 
-# 11d. The LaunchDaemon re-checks within seconds of an exception change and at
-#      least every 5 minutes.
+# 11d. The LaunchDaemon runs on every mount, within seconds of an exception
+#      change, and at least every 5 minutes.
 daemon="$repo_root/packaging/com.custom.diskencrypter.plist"
 check "daemon watches the exception file" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/var/db/DiskEncrypter/active-exception.plist</string>')" "1"
-check "daemon still watches /Volumes" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/Volumes</string>')" "1"
+# A watch on /Volumes fires for every write inside every mounted volume
+# (launchd watches are recursive), so new disks are found with StartOnMount.
+check "daemon does not watch /Volumes" "$(/usr/bin/plutil -extract WatchPaths xml1 -o - "$daemon" | grep -c '<string>/Volumes</string>')" "0"
+check "daemon runs when a file system is mounted" "$(/usr/bin/plutil -extract StartOnMount raw -o - "$daemon")" "true"
 check "daemon runs every 5 minutes" "$(/usr/bin/plutil -extract StartInterval raw -o - "$daemon")" "300"
 
 # 11e. The package caps the logs: newsyslog rotates both at 1 MB, 5 copies.

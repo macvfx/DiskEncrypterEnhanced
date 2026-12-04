@@ -102,6 +102,9 @@
 #                       because a partial conversion can change its identifier
 #                     - The LaunchDaemon also runs when the exception file
 #                       changes, and every 5 minutes instead of 15
+#                     - The LaunchDaemon starts on mounts (StartOnMount) instead
+#                       of watching /Volumes: launchd watches are recursive, so
+#                       any write on any mounted volume re-ran it every 10 s
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"

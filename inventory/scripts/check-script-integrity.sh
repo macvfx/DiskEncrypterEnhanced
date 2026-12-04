@@ -2,7 +2,7 @@
 # One SimpleMDM attribute: identifies the approved 2.4.13 NO-ERASE payload.
 export LC_ALL=C
 script='/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh'
-expected='48e2aa8a7ddcbfe54ac4c7204c3e595ce6277836855ef6039645d26f93e94746'
+expected='630fa7b0620ecd6aaf3a302e08ea29483c9066528f05695c0118d422ae048006'
 if [[ ! -e "$script" && ! -L "$script" ]]; then
     printf 'missing\n'
 elif [[ -L "$script" ]]; then

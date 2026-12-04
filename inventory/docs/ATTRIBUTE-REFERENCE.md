@@ -34,7 +34,7 @@ The version is read from the script's own banner, so it reports and does not pro
 Only one enforcement script hash is approved by this kit:
 
 ```text
-48e2aa8a7ddcbfe54ac4c7204c3e595ce6277836855ef6039645d26f93e94746
+630fa7b0620ecd6aaf3a302e08ea29483c9066528f05695c0118d422ae048006
 ```
 
 This was matched against the 2.4.13 package payload (2.4.6 baseline: `21ef4f1b6b60f733bb301b5e5a9602c1c16c6275ba7c6c98fdf391a937105b70`). It is not the erase-capable script and is not a package checksum. Future versions require an independently reviewed baseline update; they will intentionally fail the current target check. Do not blindly downgrade a legitimate newer release.
@@ -62,6 +62,6 @@ The combined health checker preserves the earlier survey's format and is a conve
 | `issues` | Comma-separated failed checks, or `none`. |
 | `checked` | Collection time in UTC. A device clock error can affect this value. |
 
-The expected package plist SHA-256 is `bc5d09fbb7d7d512c1b6ab2f8dde98a02aeb8f582ac9f2cefc645fec36edbec1`. A harmless plist reserialization can still require review because the comparison is byte-for-byte.
+The expected package plist SHA-256 is `995b2da020c53263c441b04809bc214c08c54ae36a8c86ff07b3719bdac075e8`. A harmless plist reserialization can still require review because the comparison is byte-for-byte.
 
 READY does not test no-login enforcement, busy disks, writable remounts, helper authorization, expiry, root-owned exception paths, code signatures, all launchd arguments/overrides, last exit status, stale running script bytes, or resistance to a privileged attacker. A root administrator can alter both enforcement and inventory evidence. Do not interpret a fresh installation observation as continuous runtime protection.

@@ -10,8 +10,8 @@ main() {
     local script='/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh'
     local plist='/Library/LaunchDaemons/com.custom.diskencrypter.plist'
     local settings='/Library/Managed Preferences/com.custom.diskencrypter.plist'
-    local expected_script='48e2aa8a7ddcbfe54ac4c7204c3e595ce6277836855ef6039645d26f93e94746'
-    local expected_plist='bc5d09fbb7d7d512c1b6ab2f8dde98a02aeb8f582ac9f2cefc645fec36edbec1'
+    local expected_script='630fa7b0620ecd6aaf3a302e08ea29483c9066528f05695c0118d422ae048006'
+    local expected_plist='995b2da020c53263c441b04809bc214c08c54ae36a8c86ff07b3719bdac075e8'
     local status=REVIEW version=missing receipt=none integrity=missing config=missing
     local daemon=unloaded enabled=unknown legacy=absent permissions=unknown dryrun=no
     local app=absent helper=unloaded issues='' value output disabled hash

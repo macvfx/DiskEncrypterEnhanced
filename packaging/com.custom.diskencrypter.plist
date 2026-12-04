@@ -8,9 +8,10 @@
     <array>
         <string>/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh</string>
     </array>
+    <key>StartOnMount</key>
+    <true/>
     <key>WatchPaths</key>
     <array>
-        <string>/Volumes</string>
         <string>/var/db/DiskEncrypter/active-exception.plist</string>
     </array>
     <key>RunAtLoad</key>

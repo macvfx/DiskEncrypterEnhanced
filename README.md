@@ -9,6 +9,7 @@
 - When encryption or conversion fails, the notice now says what actually happened to the disk: read-only again, taken offline, or that protection could not be confirmed and it should be ejected. Before, it always said "read-only again".
 - "Taken offline" is now checked, and a partly converted HFS+ disk is found again before it is protected.
 - Enforcement runs within seconds of a Disk Encrypter Access exception being revoked or expiring, and every 5 minutes instead of 15. The LaunchDaemon changed, so install the package.
+- Enforcement no longer reruns every 10 seconds while anything writes to an external disk; it starts when a disk is mounted.
 - The logs are rotated at 1 MB, keeping 5 compressed copies.
 
 Full notes: `RELEASE-NOTES-2.4.13.md`.
