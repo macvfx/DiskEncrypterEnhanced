@@ -22,7 +22,7 @@ The existing DiskEncrypter scripts consult the protected state and skip enforcem
 
 Disk Encrypter Access has its own release track inside the DiskEncrypter Enhanced repository. App tags use `access-v<version>` so they remain distinct from DiskEncrypter installer tags.
 
-The current app release is `access-v0.2.0` (build 16). The helper keeps responsibility for restoring protection after a failed start, a busy early end or an app update; see `RELEASE-NOTES-0.2.0.md`. 0.1.7 kept the helper up to date after the app is replaced, and added time limits. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
+The current app release is `access-v0.2.1` (build 17). It fixes an update that could leave the helper unregistered until the app was reopened, and adds **Help > Export Diagnostics…**; see `RELEASE-NOTES-0.2.1.md`. 0.2.0 made the helper keep responsibility for restoring protection after a failed start, a busy early end or an app update. 0.1.7 kept the helper up to date after the app is replaced, and added time limits. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
 
 ## Build and test
 
@@ -57,7 +57,7 @@ Security issues involving helper authorization, protected audit storage, excepti
 
 ## Troubleshooting
 
-**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.7 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. From 0.2.0 it waits while the helper owns an exception (see below). The window's footer shows both versions, for example `App 0.2.0 (16) · Helper 0.2.0 (16)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
+**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.7 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. From 0.2.0 it waits while the helper owns an exception (see below). From 0.2.1 it skips registering again when the running helper already has the new build, and after registering it waits up to about 30 seconds for the helper to answer, registering once more if macOS dropped it. The window's footer shows both versions, for example `App 0.2.1 (17) · Helper 0.2.1 (17)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
 
 If the versions still differ, the footer still says `Helper not reachable`, or you're on 0.1.1 or earlier: open **System Settings > General > Login Items & Extensions**, turn **Disk Encrypter Access** off and on under **Allow in the Background**, then reopen the app.
 
@@ -75,11 +75,13 @@ sudo launchctl bootout system/com.macvfx.DiskEncrypterAccess.Helper
 
 Then turn **Disk Encrypter Access** off and on under **Allow in the Background**, open the app and click **Register Privileged Helper** if it shows. The log tells you which case you're in: `Could not find and/or execute program` or `BTM record not found` means launchd's job is stale (fixed by the steps above); a launch-constraint error means the helper's signing identity changed, which the 0.1.2 and 0.1.3 test builds did.
 
-**Why did the helper refuse the connection?** The helper logs every refusal with its reason:
+**Why did the helper refuse the connection?** The helper logs every refusal with its reason. From 0.2.1 the app logs its own decisions too (registering, skipping, waiting), under the same subsystem prefix:
 
 ```bash
-log show --last 30m --predicate 'subsystem == "com.macvfx.DiskEncrypterAccess.Helper"' --info
+log show --last 30m --predicate 'subsystem BEGINSWITH "com.macvfx.DiskEncrypterAccess"' --info
 ```
+
+**Sending a report.** From 0.2.1, **Help > Export Diagnostics…** saves a text file with the app and helper versions, the registration state, launchd's view of the helper, the last 2 hours of app, helper and launchd log lines about it, and the last 60 lines of the DiskEncrypter log. It holds no exception reasons, but log lines can name disks and accounts, so read it before sending it on.
 
 **After updating the app, the window says "A disk exception still uses the current helper".** From 0.2.0 the app never replaces a helper that owns an exception: that helper is the one that will make the disk read-only again. It updates by itself after the exception ends. To update sooner, click **End Now**.
 

@@ -68,7 +68,9 @@ final class XPCPrivilegedExceptionService: PrivilegedExceptionServicing, @unchec
         // register() sent before then can be dropped without an error (0.1.5
         // testing: the helper was left unregistered). Wait for the removal,
         // then register and check that it took, a few times if needed.
-        await waitForStatus(timeout: 5) { $0 != .enabled }
+        // 0.2.0 testing: the status can stay "enabled" well past 5 seconds,
+        // and a register sent then is lost. AccessModel checks afterwards.
+        await waitForStatus(timeout: 15) { $0 != .enabled }
         let plan = RegistrationRetry()
         for attempt in 1...plan.attempts {
             do {

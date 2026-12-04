@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import SwiftUI
 
 enum AppWindowID {
@@ -9,6 +10,7 @@ enum AppWindowID {
 
 struct DiskEncrypterAccessCommands: Commands {
     @Environment(\.openWindow) private var openWindow
+    let model: AccessModel
 
     var body: some Commands {
         CommandGroup(replacing: .appInfo) {
@@ -29,6 +31,38 @@ struct DiskEncrypterAccessCommands: Commands {
                 openWindow(id: AppWindowID.help)
             }
             .keyboardShortcut("?", modifiers: .command)
+
+            Divider()
+
+            Button("Export Diagnostics…") {
+                DiagnosticsExporter.export(context: model.diagnosticsContext)
+            }
+        }
+    }
+}
+
+/// Saves a diagnostics report where the user chooses. Collected off the main
+/// thread: reading the log can take a few seconds.
+@MainActor
+enum DiagnosticsExporter {
+    static func export(context: DiagnosticsReport.Context) {
+        let panel = NSSavePanel()
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        panel.nameFieldStringValue = "Disk Encrypter Access diagnostics \(stamp).txt"
+        panel.allowedContentTypes = [.plainText]
+        panel.message = "The report holds versions, the helper's launchd state and recent log lines. Log lines can name disks and accounts."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task.detached(priority: .userInitiated) {
+            let text = DiagnosticsReport().collect(context)
+            do {
+                try text.write(to: url, atomically: true, encoding: .utf8)
+                await MainActor.run { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            } catch {
+                await MainActor.run {
+                    let alert = NSAlert(error: error)
+                    alert.runModal()
+                }
+            }
         }
     }
 }
@@ -238,7 +272,7 @@ struct HelpView: View {
                 }
 
                 HelpSection(title: "Troubleshooting") {
-                    Text("If the helper is unavailable, confirm that the complete app is in /Applications and approve it in System Settings > General > Login Items & Extensions. History is available only while the approved helper can authenticate the administrator app. After an app update during an exception, the current helper finishes the exception first, then updates.")
+                    Text("If the helper is unavailable, confirm that the complete app is in /Applications and approve it in System Settings > General > Login Items & Extensions. History is available only while the approved helper can authenticate the administrator app. After an app update during an exception, the current helper finishes the exception first, then updates. To send a report to your administrator, choose Help > Export Diagnostics…; it saves versions and recent log lines, without exception reasons, to a file you choose.")
                 }
             }
             .padding(28)

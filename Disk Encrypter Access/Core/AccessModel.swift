@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import os
 
 enum ExceptionOperation: Equatable {
     case starting
@@ -46,6 +47,8 @@ final class AccessModel: ObservableObject {
     private let service: any PrivilegedExceptionServicing
     private let defaults: UserDefaults
     private let slowHelperDelay: UInt64
+    private let retryPause: UInt64
+    private static let log = Logger(subsystem: "com.macvfx.DiskEncrypterAccess", category: "helper")
 
     /// The app build that last registered the helper with launchd.
     static let registeredBuildKey = "RegisteredHelperBuild"
@@ -55,13 +58,15 @@ final class AccessModel: ObservableObject {
         service: any PrivilegedExceptionServicing = XPCPrivilegedExceptionService(),
         currentUserIsAdmin: Bool = AdminEligibility.currentUserIsAdmin(),
         defaults: UserDefaults = .standard,
-        slowHelperDelay: UInt64 = 15_000_000_000
+        slowHelperDelay: UInt64 = 15_000_000_000,
+        retryPause: UInt64 = 1_500_000_000
     ) {
         self.discovery = discovery
         self.service = service
         self.currentUserIsAdmin = currentUserIsAdmin
         self.defaults = defaults
         self.slowHelperDelay = slowHelperDelay
+        self.retryPause = retryPause
     }
 
     var selectedVolume: ExternalVolume? {
@@ -175,10 +180,21 @@ final class AccessModel: ObservableObject {
             if let answer = await askHelper(within: slowHelperDelay) {
                 apply(answer)
                 helperReachable = true
-                if answer.activeException != nil, !helperIsCurrent || registeredBuildDiffers {
+                if helperIsCurrent {
+                    // launchd already runs this build's helper, so its job is
+                    // sound: nothing to register again (0.2.0 testing: doing
+                    // it anyway removed the job and the register was lost).
+                    if registeredBuildDiffers, let appBuild {
+                        Self.log.notice("Helper already runs build \(appBuild, privacy: .public); recorded without registering again")
+                        defaults.set(appBuild, forKey: Self.registeredBuildKey)
+                    }
+                } else if answer.activeException != nil {
+                    Self.log.notice("Helper build \(self.helperBuild ?? "?", privacy: .public) owns an exception; updating it after the exception ends")
                     helperUpdateMessage = Self.helperBusyMessage
                     return
                 }
+            } else {
+                Self.log.notice("Helper did not answer at launch; its state is unknown")
             }
             try await reregisterIfAppChanged()
             guard helperStatus == .ready else { return }
@@ -205,6 +221,7 @@ final class AccessModel: ObservableObject {
               !reregistrationAttempted
         else { return }
         reregistrationAttempted = true
+        Self.log.notice("Helper not registered after an update from build \(previous, privacy: .public); registering it")
         do {
             try await service.register()
         } catch PrivilegedServiceError.approvalRequired {
@@ -249,6 +266,36 @@ final class AccessModel: ObservableObject {
         if activeException != nil { activeExceptionUnconfirmed = true }
     }
 
+    /// After registering, make sure launchd really runs the helper, and
+    /// return its first answer. macOS can keep reporting the helper enabled
+    /// for a while after unregister, and a register sent then does nothing:
+    /// launchd's job is gone and nothing replaces it (0.2.0 testing). When
+    /// the status turns "not registered", register once more.
+    private func confirmHelperRunning(after action: String) async -> HelperSnapshot? {
+        var registeredAgain = false
+        for attempt in 1...6 {
+            helperStatus = await service.status()
+            if helperStatus == .notInstalled, !registeredAgain {
+                registeredAgain = true
+                Self.log.notice("Helper not registered after \(action, privacy: .public); registering it again")
+                do {
+                    try await service.register()
+                } catch {
+                    Self.log.error("Registering the helper again failed: \(error.localizedDescription, privacy: .public)")
+                    if case PrivilegedServiceError.approvalRequired = error { helperStatus = .requiresApproval; return nil }
+                }
+                continue
+            }
+            if helperStatus == .ready, let answer = await askHelper(within: 3_000_000_000) {
+                if attempt > 1 { Self.log.notice("Helper answered after \(action, privacy: .public), check \(attempt)") }
+                return answer
+            }
+            if attempt < 6 { try? await Task.sleep(nanoseconds: retryPause) }
+        }
+        Self.log.error("Helper did not answer after \(action, privacy: .public); status \(String(describing: self.helperStatus), privacy: .public)")
+        return nil
+    }
+
     /// Replacing the app does not update launchd's job for the helper: it
     /// can keep pointing at the old copy, or at a background-item record
     /// macOS has since deleted, and then never starts the helper (0.1.4
@@ -262,17 +309,21 @@ final class AccessModel: ObservableObject {
               !reregistrationAttempted
         else { return }
         reregistrationAttempted = true
+        Self.log.notice("New app build \(appBuild, privacy: .public): registering the helper again")
         do {
             try await service.reregister()
         } catch PrivilegedServiceError.approvalRequired {
             helperStatus = .requiresApproval
             helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
             return
+        } catch {
+            Self.log.error("Registering the helper again failed: \(error.localizedDescription, privacy: .public)")
         }
-        defaults.set(appBuild, forKey: Self.registeredBuildKey)
-        // launchd starts the new helper on demand; give it a moment
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        helperStatus = await service.status()
+        if let answer = await confirmHelperRunning(after: "registering again for a new build") {
+            apply(answer)
+            helperReachable = true
+            defaults.set(appBuild, forKey: Self.registeredBuildKey)
+        }
     }
 
     func refreshHelperState() async {
@@ -330,26 +381,23 @@ final class AccessModel: ObservableObject {
                 throw error
             }
             reregistrationAttempted = true
+            Self.log.notice("Helper did not answer (\(error.localizedDescription, privacy: .public)); registering it again")
             do {
                 try await service.reregister()
             } catch PrivilegedServiceError.approvalRequired {
                 helperStatus = .requiresApproval
                 helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
                 throw PrivilegedServiceError.approvalRequired
+            } catch {
+                Self.log.error("Registering the helper again failed: \(error.localizedDescription, privacy: .public)")
             }
-            // launchd starts the new helper on demand; give it a moment
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            helperStatus = await service.status()
-            do {
-                let snapshot = try await service.snapshot()
+            if let snapshot = await confirmHelperRunning(after: "registering again for an unreachable helper") {
                 helperReachable = true
                 helperUpdateMessage = nil
                 return snapshot
-            } catch let retryError as PrivilegedServiceError
-                        where retryError.isUnreachable || retryError.isTimeout {
-                helperUpdateMessage = Self.manualHelperUpdateMessage
-                throw retryError
             }
+            helperUpdateMessage = Self.manualHelperUpdateMessage
+            throw error
         } catch {
             // Timed out or failed some other way: it did not answer
             helperReachable = false
@@ -377,31 +425,41 @@ final class AccessModel: ObservableObject {
         defer { isResettingHelper = false }
         helperReachable = nil
         helperUpdateMessage = nil
+        Self.log.notice("Reset Helper: registering the helper again")
         do {
             try await service.reregister()
-            if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
         } catch PrivilegedServiceError.approvalRequired {
             helperStatus = .requiresApproval
             await service.openApprovalSettings()
             return
         } catch {
-            errorMessage = error.localizedDescription
-            helperStatus = await service.status()
-            return
+            Self.log.error("Reset Helper failed: \(error.localizedDescription, privacy: .public)")
         }
-        try? await Task.sleep(nanoseconds: 2_000_000_000)
-        helperStatus = await service.status()
-        guard helperStatus == .ready else { return }
-        do {
-            apply(try await service.snapshot())
+        if let answer = await confirmHelperRunning(after: "Reset Helper") {
+            apply(answer)
             helperReachable = true
-        } catch {
+            if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
+        } else if helperStatus != .requiresApproval {
             helperReachable = false
-            errorMessage = error.localizedDescription
+            errorMessage = Self.manualHelperUpdateMessage
         }
     }
 
     /// Offer Reset Helper when the helper is registered but not answering.
+    var diagnosticsContext: DiagnosticsReport.Context {
+        let exception = activeException.map {
+            "\($0.status.rawValue) on \($0.bsdName), expires \(ISO8601DateFormatter().string(from: $0.expiresAt))\(activeExceptionUnconfirmed ? " (unconfirmed)" : "")"
+        } ?? "none"
+        return DiagnosticsReport.Context(
+            appVersion: "App \(appVersion ?? "?") (\(appBuild ?? "?"))",
+            helperSummary: helperReachable == true
+                ? "\(helperVersion ?? "?") (\(helperBuild ?? "?"))\(helperStorageProblem.map { "; storage problem: \($0)" } ?? "")"
+                : (helperReachable == false ? "not reachable" : "not checked yet"),
+            helperStatus: String(describing: helperStatus),
+            exceptionSummary: exception
+        )
+    }
+
     /// resetHelper itself asks the helper first, so an exception the window
     /// still shows from before does not hide the button.
     var canResetHelper: Bool {
@@ -434,18 +492,20 @@ final class AccessModel: ObservableObject {
             return
         }
         reregistrationAttempted = true
+        Self.log.notice("Helper build \(self.helperBuild ?? "?", privacy: .public) is older than the app; registering it again")
         do {
             try await service.reregister()
         } catch PrivilegedServiceError.approvalRequired {
             helperStatus = .requiresApproval
             helperUpdateMessage = "The updated helper needs approval in System Settings > General > Login Items & Extensions."
             return
+        } catch {
+            Self.log.error("Registering the helper again failed: \(error.localizedDescription, privacy: .public)")
         }
-        // launchd starts the new helper on demand; give it a moment
-        try? await Task.sleep(nanoseconds: 1_500_000_000)
-        helperStatus = await service.status()
-        if helperStatus == .ready {
-            apply(try await service.snapshot())
+        if let answer = await confirmHelperRunning(after: "registering again for an older helper") {
+            apply(answer)
+            helperReachable = true
+            if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
         }
         helperUpdateMessage = helperIsCurrent ? nil : Self.manualHelperUpdateMessage
     }
@@ -467,11 +527,15 @@ final class AccessModel: ObservableObject {
 
     func registerHelper() async {
         errorMessage = nil
+        Self.log.notice("Register Privileged Helper clicked")
         do {
             try await service.register()
             if let appBuild { defaults.set(appBuild, forKey: Self.registeredBuildKey) }
-            helperStatus = await service.status()
-            if helperStatus == .ready {
+            // Wait for launchd to start it, so the window doesn't need a relaunch
+            if let answer = await confirmHelperRunning(after: "Register Privileged Helper") {
+                apply(answer)
+                helperReachable = true
+            } else if helperStatus == .ready {
                 apply(try await snapshotRecoveringHelper())
             }
         } catch PrivilegedServiceError.approvalRequired {

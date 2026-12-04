@@ -291,6 +291,17 @@ Expected:
 - The footer keeps showing the older helper version while the exception runs.
 - At expiry (or **End Now**) the disk is read-only, then the helper updates by itself and the footer versions match.
 
+### 10c. Update with no exception, and diagnostics (0.2.1)
+
+1. With no exception active, install the next build over the current one and open the app.
+2. Choose **Help > Export Diagnostics…** and save the report.
+
+Expected:
+
+- Within about 30 seconds the footer versions match, with no click and no relaunch.
+- If the helper already ran the new build, the log shows `recorded without registering again` and launchd shows no `removing service` line for the helper.
+- The report has the Summary, launchd job, log and DiskEncrypter log sections, and no exception reason.
+
 ## 11. Sleep, wake, and reboot
 
 Run these as separate cases with a disposable disk:

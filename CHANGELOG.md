@@ -2,7 +2,7 @@
 
 Newest first. The current release is 2.4.13 (`RELEASE-NOTES-2.4.13.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
 
-## 2.4.13 (not yet released)
+## 2.4.13 (released 3 December 2026)
 - **FIXED:** When encryption or conversion failed, the notice said the disk was "read-only again" without checking. Cause: the failure branches ignored `mountReadOnly`'s result and showed a fixed message, so a disk that stayed writable, or was taken offline, was described as read-only. The notice now adds the measured result: read-only again, taken offline, or "Read-only protection could not be confirmed. Stop writing to it and eject it." The last case is logged as an error and recorded for the inventory checks.
 - **CHANGED:** The default `encryptionFailedMessage` and `conversionFailedMessage` now say only what failed; the script adds the result line. A custom message that still says "read-only again" is used only when that is true; otherwise the default is shown and a warning is logged.
 - **FIXED:** When the read-only mount failed, the disk was reported as "taken offline" without checking. Cause: `mountReadOnly` trusted the failed mount command. If the volume is still mounted (something mounted it again), its state is now read back: read-only counts as protected, writable is unmounted again and checked, and anything unproven returns "still writable". The "unmounted again" path also checks that the volume is really gone.

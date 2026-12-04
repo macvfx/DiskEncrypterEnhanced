@@ -25,7 +25,7 @@ struct DiskEncrypterAccessApp: App {
         .defaultSize(width: 720, height: 680)
         .windowResizability(.contentMinSize)
         .commands {
-            DiskEncrypterAccessCommands()
+            DiskEncrypterAccessCommands(model: model)
         }
 
         Window("Exception History", id: AppWindowID.history) {
