@@ -11,7 +11,21 @@ struct ExceptionStoragePaths: Sendable {
     )
 }
 
-struct ProtectedExceptionStore: Sendable {
+/// The helper's exception state. A protocol so tests can make any call fail.
+protocol ExceptionStateStoring: Sendable {
+    func read() throws -> ActiveException?
+    func write(_ active: ActiveException) throws
+    func remove() throws
+}
+
+/// The helper's audit log. A protocol so tests can make any call fail.
+protocol AuditAppending: Sendable {
+    var logPath: String { get }
+    func append(_ event: ExceptionAuditEvent) throws
+    func readRecent(limit: Int) throws -> [ExceptionAuditEvent]
+}
+
+struct ProtectedExceptionStore: ExceptionStateStoring {
     let paths: ExceptionStoragePaths
 
     init(paths: ExceptionStoragePaths = .live) {
@@ -82,9 +96,10 @@ enum ProtectedStoreError: LocalizedError {
     var errorDescription: String? { "Could not create the protected active-exception state file." }
 }
 
-struct ProtectedAuditLog: Sendable {
+struct ProtectedAuditLog: AuditAppending {
     private static let maximumHistoryReadBytes: UInt64 = 2 * 1_024 * 1_024
     let paths: ExceptionStoragePaths
+    var logPath: String { paths.auditURL.path }
 
     init(paths: ExceptionStoragePaths = .live) {
         self.paths = paths

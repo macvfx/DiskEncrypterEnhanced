@@ -39,6 +39,13 @@ struct ExceptionRequest: Codable, Equatable, Sendable {
     }
 }
 
+/// Why protection is being restored. Records written before 0.2.0 have none.
+enum RestorationCause: String, Codable, Sendable {
+    case activationFailure
+    case administratorRevocation
+    case scheduledExpiry
+}
+
 enum ActiveExceptionStatus: String, Codable, Sendable {
     case activating
     case active
@@ -62,6 +69,8 @@ struct ActiveException: Codable, Equatable, Sendable {
     var lastRetryAt: Date?
     var lastError: String?
     let cameraMediaStructureDetected: Bool?
+    /// Set when restoration starts (0.2.0). Optional so older records decode.
+    var restorationCause: RestorationCause? = nil
 }
 
 struct HelperSnapshot: Codable, Equatable, Sendable {
@@ -71,17 +80,22 @@ struct HelperSnapshot: Codable, Equatable, Sendable {
     /// not send them, so both decode as nil.
     let helperVersion: String?
     let helperBuild: String?
+    /// Set when the helper could not save its state and is holding a
+    /// restoration in memory (0.2.0). It refuses new exceptions meanwhile.
+    let storageProblem: String?
 
     init(
         activeException: ActiveException?,
         auditLogPath: String,
         helperVersion: String? = BuildInfo.version,
-        helperBuild: String? = BuildInfo.build
+        helperBuild: String? = BuildInfo.build,
+        storageProblem: String? = nil
     ) {
         self.activeException = activeException
         self.auditLogPath = auditLogPath
         self.helperVersion = helperVersion
         self.helperBuild = helperBuild
+        self.storageProblem = storageProblem
     }
 }
 

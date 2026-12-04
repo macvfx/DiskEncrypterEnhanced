@@ -278,6 +278,18 @@ Expected if the disk is busy:
 - The audit contains `expirationPending`.
 - The helper retries without force-unmounting the disk.
 - After the file is closed, a later retry returns the volume to read-only and clears state.
+- From 0.2.0, after **End Now**, the retry comes within about 30–40 seconds of closing the file, not at the original expiry, and History records the exception as ended early (`revoked`).
+
+### 10b. Update during an exception (0.2.0)
+
+1. Start a 15-minute exception.
+2. Install the next build of the app over it and open the app.
+
+Expected:
+
+- The exception still shows, with "A disk exception still uses the current helper".
+- The footer keeps showing the older helper version while the exception runs.
+- At expiry (or **End Now**) the disk is read-only, then the helper updates by itself and the footer versions match.
 
 ## 11. Sleep, wake, and reboot
 

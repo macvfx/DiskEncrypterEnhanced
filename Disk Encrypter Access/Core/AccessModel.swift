@@ -30,6 +30,12 @@ final class AccessModel: ObservableObject {
     /// the window can offer Reset Helper instead of waiting for the timeout.
     @Published private(set) var helperIsSlow = false
     @Published private(set) var isResettingHelper = false
+    /// True while the window shows an exception the helper has not confirmed
+    /// since its status stopped being ready. Kept, never cleared, because a
+    /// disk may still be writable.
+    @Published private(set) var activeExceptionUnconfirmed = false
+    /// The helper said it could not save its state (0.2.0 helpers).
+    @Published private(set) var helperStorageProblem: String?
     private var snapshotInFlight = false
     let currentUserIsAdmin: Bool
     let appVersion = BuildInfo.version
@@ -158,8 +164,21 @@ final class AccessModel: ObservableObject {
         do {
             try await registerAgainAfterUpdate()
             guard helperStatus == .ready else {
-                activeException = nil
+                markExceptionUnconfirmed()
                 return
+            }
+            // Ask the running helper before replacing it. One that owns an
+            // exception is the one that will restore protection, so it stays
+            // until the exception ends. One that does not answer can't
+            // restore anything; registering again brings back an owner, and
+            // the protected record survives for it.
+            if let answer = await askHelper(within: slowHelperDelay) {
+                apply(answer)
+                helperReachable = true
+                if answer.activeException != nil, !helperIsCurrent || registeredBuildDiffers {
+                    helperUpdateMessage = Self.helperBusyMessage
+                    return
+                }
             }
             try await reregisterIfAppChanged()
             guard helperStatus == .ready else { return }
@@ -202,6 +221,34 @@ final class AccessModel: ObservableObject {
         }
     }
 
+    private var registeredBuildDiffers: Bool {
+        guard let appBuild else { return false }
+        return defaults.string(forKey: Self.registeredBuildKey) != appBuild
+    }
+
+    static let helperBusyMessage = "A disk exception still uses the current helper. The helper updates after the exception ends."
+
+    /// One status request that gives up after `nanoseconds`. nil means the
+    /// helper did not answer in time, or refused: its state is unknown.
+    private func askHelper(within nanoseconds: UInt64) async -> HelperSnapshot? {
+        let service = self.service
+        let once = AnswerOnce()
+        return await withCheckedContinuation { continuation in
+            Task {
+                let snapshot = try? await service.snapshot()
+                if once.claim() { continuation.resume(returning: snapshot) }
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: nanoseconds)
+                if once.claim() { continuation.resume(returning: nil) }
+            }
+        }
+    }
+
+    private func markExceptionUnconfirmed() {
+        if activeException != nil { activeExceptionUnconfirmed = true }
+    }
+
     /// Replacing the app does not update launchd's job for the helper: it
     /// can keep pointing at the old copy, or at a background-item record
     /// macOS has since deleted, and then never starts the helper (0.1.4
@@ -235,13 +282,18 @@ final class AccessModel: ObservableObject {
         let status = await service.status()
         helperStatus = status
         guard status == .ready else {
-            activeException = nil
+            markExceptionUnconfirmed()
             return
         }
         do {
             apply(try await snapshotRecoveringHelper())
             if previous != nil, activeException == nil {
                 volumes = try await discovery.mountedUnencryptedExternalVolumes()
+                // The helper waited for the exception to end before updating
+                if helperUpdateMessage == Self.helperBusyMessage {
+                    helperUpdateMessage = nil
+                    await refreshHelperAfterLaunch()
+                }
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -308,12 +360,18 @@ final class AccessModel: ObservableObject {
     static let manualHelperUpdateMessage = "The privileged helper is not answering. Click Reset Helper. If that doesn't help, see Troubleshooting in the README."
 
     /// Unregister and register the helper again, from the window. For when
-    /// the helper is registered but launchd does not start it.
+    /// the helper is registered but launchd does not start it. Decided by
+    /// the helper's own answer, not the window's copy: a helper that answers
+    /// with an exception is never reset; one that does not answer may be.
     func resetHelper() async {
         errorMessage = nil
-        guard activeException == nil else {
-            errorMessage = "End the current exception before resetting the helper."
-            return
+        if helperReachable != false, let answer = await askHelper(within: slowHelperDelay) {
+            apply(answer)
+            helperReachable = true
+            if answer.activeException != nil {
+                errorMessage = "The helper still owns an exception. End it before resetting the helper."
+                return
+            }
         }
         isResettingHelper = true
         defer { isResettingHelper = false }
@@ -344,13 +402,17 @@ final class AccessModel: ObservableObject {
     }
 
     /// Offer Reset Helper when the helper is registered but not answering.
+    /// resetHelper itself asks the helper first, so an exception the window
+    /// still shows from before does not hide the button.
     var canResetHelper: Bool {
-        helperStatus == .ready && activeException == nil && exceptionOperation == nil
+        helperStatus == .ready && exceptionOperation == nil
             && !isResettingHelper && (helperReachable == false || helperIsSlow)
     }
 
     private func apply(_ snapshot: HelperSnapshot) {
         activeException = snapshot.activeException
+        activeExceptionUnconfirmed = false
+        helperStorageProblem = snapshot.storageProblem
         helperVersion = snapshot.helperVersion
         helperBuild = snapshot.helperBuild
     }
@@ -364,7 +426,7 @@ final class AccessModel: ObservableObject {
             return
         }
         if activeException != nil {
-            helperUpdateMessage = "The privileged helper is older than this app. End the current exception, then reopen the app to update the helper."
+            helperUpdateMessage = Self.helperBusyMessage
             return
         }
         guard !reregistrationAttempted else {
@@ -452,6 +514,20 @@ final class AccessModel: ObservableObject {
             await refreshVolumes()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+}
+
+/// Lets exactly one of two racing tasks resume a continuation.
+private final class AnswerOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func claim() -> Bool {
+        lock.withLock {
+            if claimed { return false }
+            claimed = true
+            return true
         }
     }
 }

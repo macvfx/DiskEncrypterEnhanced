@@ -41,7 +41,8 @@ struct ContentView: View {
         } else if let active = model.activeException {
             ActiveExceptionCard(
                 active: active,
-                operation: model.exceptionOperation
+                operation: model.exceptionOperation,
+                unconfirmed: model.activeExceptionUnconfirmed
             ) {
                 Task { await model.revokeException() }
             }
@@ -182,6 +183,12 @@ struct ContentView: View {
                     .foregroundStyle(.orange)
             }
 
+            if let storage = model.helperStorageProblem {
+                Label(storage, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
             Text(model.versionText)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
@@ -286,6 +293,7 @@ private struct OperationStatusCard: View {
 private struct ActiveExceptionCard: View {
     let active: ActiveException
     let operation: ExceptionOperation?
+    let unconfirmed: Bool
     let revoke: () -> Void
 
     var body: some View {
@@ -300,6 +308,11 @@ private struct ActiveExceptionCard: View {
                             .font(.headline)
                         Text(statusDetail(at: context.date))
                             .font(.callout)
+                        if unconfirmed {
+                            Text("Last known state. The helper has not confirmed it since its status changed.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .layoutPriority(1)
                     Spacer(minLength: 8)

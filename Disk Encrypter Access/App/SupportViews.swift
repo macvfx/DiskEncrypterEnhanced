@@ -234,11 +234,11 @@ struct HelpView: View {
                 }
 
                 HelpSection(title: "Safety behavior") {
-                    Text("The helper never force-unmounts a busy disk. If files are still open at expiry, protection restoration remains pending and retries automatically. Close files using the disk and eject it normally if needed.")
+                    Text("The helper never force-unmounts a busy disk. If files are still open at expiry or after End Now, protection restoration remains pending and retries every 30 seconds. Close files using the disk and eject it normally if needed.")
                 }
 
                 HelpSection(title: "Troubleshooting") {
-                    Text("If the helper is unavailable, confirm that the complete app is in /Applications and approve it in System Settings > General > Login Items & Extensions. History is available only while the approved helper can authenticate the administrator app.")
+                    Text("If the helper is unavailable, confirm that the complete app is in /Applications and approve it in System Settings > General > Login Items & Extensions. History is available only while the approved helper can authenticate the administrator app. After an app update during an exception, the current helper finishes the exception first, then updates.")
                 }
             }
             .padding(28)

@@ -19,8 +19,10 @@ final class HelperListenerDelegate: NSObject, NSXPCListenerDelegate {
         let uid = connection.effectiveUserIdentifier
         let pid = connection.processIdentifier
         // Stay on the version that is installed: an app update replaces this
-        // file while the old process keeps running. The app retries.
-        if ExecutableWatcher.shared.isReplaced {
+        // file while the old process keeps running. The app retries. A helper
+        // that owns an exception keeps serving instead: it is the one that
+        // will restore protection, and the app must be able to see that.
+        if ExecutableWatcher.shared.isReplaced, !manager.ownsException() {
             HelperLog.connections.notice("Rejected pid \(pid, privacy: .public): this helper was replaced by an update and is restarting")
             ExecutableWatcher.shared.exitIfReplaced(manager: manager)
             return false
@@ -150,8 +152,9 @@ enum CodeSignatureValidator {
 }
 
 /// Notices when an app update replaces the helper's file, and exits between
-/// requests so launchd (KeepAlive) starts the new helper. Active exceptions
-/// survive: the new helper reloads them from the protected store at start-up.
+/// requests so launchd (KeepAlive) starts the new helper. Never while it owns
+/// an exception: a record in memory would be lost, and the old code can
+/// still restore protection. It checks again on the next tick.
 final class ExecutableWatcher: @unchecked Sendable {
     static let shared = ExecutableWatcher()
 
@@ -199,10 +202,20 @@ final class ExecutableWatcher: @unchecked Sendable {
 
     func exitIfReplaced(manager: ExceptionManager) {
         guard isReplaced else { return }
-        // Wait for the request in progress, then leave
-        manager.whenIdle {
+        // Decide after the request in progress, on the state queue's terms
+        guard HelperReplacementPolicy.shouldExit(replaced: true, ownsException: manager.ownsException()) else {
+            if !loggedStaying {
+                loggedStaying = true
+                HelperLog.lifecycle.notice("Helper file was replaced by an update; staying until the exception ends")
+            }
+            return
+        }
+        manager.whenIdleWithoutException {
             HelperLog.lifecycle.notice("Helper file was replaced by an update; exiting so launchd starts the new helper")
             exit(0)
         }
     }
+
+    private var loggedStaying = false
+
 }

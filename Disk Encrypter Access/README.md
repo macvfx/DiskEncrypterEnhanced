@@ -12,7 +12,7 @@ Disk Encrypter Access is a small SwiftUI macOS administrator tool for granting o
 - Stores active state at `/var/db/DiskEncrypter/active-exception.plist` with root ownership and mode `0600`.
 - Appends JSONL audit events to `/Library/Logs/DiskEncrypter/exceptions.jsonl` with root ownership and mode `0600`.
 - Presents protected audit events as grouped exceptions in an administrator-only **Exception History** window without weakening log permissions.
-- Restores read-only protection at expiry or early revocation. A busy disk becomes visibly `expirationPending`; the helper never force-unmounts it and uses bounded rapid retries followed by five-minute retry intervals.
+- Restores read-only protection at expiry, early revocation, or a failed start. A busy disk becomes visibly `expirationPending`; the helper never force-unmounts it and uses bounded rapid retries followed by five-minute retry intervals. An early end is retried right away, not at the original expiry (0.2.0).
 - Reconciles persisted state after helper restart, app exit, sleep/wake, or reboot.
 - Includes standard macOS About and Help windows describing current controls, safety behavior, history, and troubleshooting.
 
@@ -22,7 +22,7 @@ The existing DiskEncrypter scripts consult the protected state and skip enforcem
 
 Disk Encrypter Access has its own release track inside the DiskEncrypter Enhanced repository. App tags use `access-v<version>` so they remain distinct from DiskEncrypter installer tags.
 
-The current app release is `access-v0.1.7` (build 15). It keeps the privileged helper up to date after the app is replaced, and adds time limits; see `RELEASE-NOTES-0.1.7.md`. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
+The current app release is `access-v0.2.0` (build 16). The helper keeps responsibility for restoring protection after a failed start, a busy early end or an app update; see `RELEASE-NOTES-0.2.0.md`. 0.1.7 kept the helper up to date after the app is replaced, and added time limits. 0.1.1 added cards in built-in SD card slots. Its DMG contains the optional app and bundled privileged helper; it does not install the main DiskEncrypter enforcement package. Install DiskEncrypter 2.4.6 or later first; 2.4.11 or later is recommended, because it fixes security issues in 2.4.6.
 
 ## Build and test
 
@@ -57,7 +57,7 @@ Security issues involving helper authorization, protected audit storage, excepti
 
 ## Troubleshooting
 
-**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.7 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. The window's footer shows both versions, for example `App 0.1.7 (15) · Helper 0.1.7 (15)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
+**After updating the app, requests fail or stick at "Enabling access".** macOS keeps running the helper registered by the previous copy of the app until the helper is registered again. A plain helper restart is not enough. From 0.1.7 the app registers the helper again by itself when a new build opens, and when the helper is older or doesn't answer; the helper also restarts itself when an update replaces it. From 0.2.0 it waits while the helper owns an exception (see below). The window's footer shows both versions, for example `App 0.2.0 (16) · Helper 0.2.0 (16)`, or `Helper not reachable`. If it doesn't answer, click **Reset Helper**.
 
 If the versions still differ, the footer still says `Helper not reachable`, or you're on 0.1.1 or earlier: open **System Settings > General > Login Items & Extensions**, turn **Disk Encrypter Access** off and on under **Allow in the Background**, then reopen the app.
 
@@ -80,6 +80,12 @@ Then turn **Disk Encrypter Access** off and on under **Allow in the Background**
 ```bash
 log show --last 30m --predicate 'subsystem == "com.macvfx.DiskEncrypterAccess.Helper"' --info
 ```
+
+**After updating the app, the window says "A disk exception still uses the current helper".** From 0.2.0 the app never replaces a helper that owns an exception: that helper is the one that will make the disk read-only again. It updates by itself after the exception ends. To update sooner, click **End Now**.
+
+**The window shows "Last known state" under an exception.** The helper's registration changed (for example it needs approval again), so the app can't confirm the exception. It keeps showing it, because the disk may still be writable. Once the helper answers again the note goes away.
+
+**The window says the helper could not save its state.** The helper could not write `/var/db/DiskEncrypter/active-exception.plist`. It keeps restoring protection from memory and refuses new exceptions until saving works. This memory copy does not survive a restart; DiskEncrypter's own enforcement makes the disk read-only then, because the saved record is not active.
 
 **A request fails with "did not answer within … seconds".** From 0.1.7, every `diskutil` step has a 60-second limit and every request to the helper has a limit too, so a busy disk ends in an error instead of a frozen window. Eject the disk, reconnect it and try again.
 

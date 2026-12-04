@@ -33,6 +33,18 @@ At expiration the helper attempts a clean unmount and read-only remount. It neve
 
 If the disk is disconnected, the exception closes. A later reconnection has no exception and is handled normally by DiskEncrypter.
 
+## Recovery ownership (0.2.0)
+
+One rule: while a disk may be writable, the record that says so is never dropped, and nothing that could restore protection is given up, until the disk is measured read-only or disconnected.
+
+- **Every restoration uses one path.** Expiry, **End Now** and a failed start all set a `restorationCause` (`scheduledExpiry`, `administratorRevocation`, `activationFailure`) and go through the same restore step. The audit action follows the cause: `expired`, `revoked`, or `failed` with "protection restored". A record from an older helper has no cause and is logged as "cause not recorded".
+- **An early end is retried at once.** A pending record is retried on the 30-second / 5-minute schedule whether or not the original expiry has passed.
+- **A failed start keeps the record.** If anything fails after the disk was remounted writable (the state write, the `granted` audit entry), the record becomes `expirationPending` and protection is restored. If the state can't be written, the helper holds the record in memory, reports a storage problem, and refuses new exceptions. A record left `activating` by an interrupted start is restored at the next helper start.
+- **Already read-only is protected.** Before remounting, the helper checks the volume; one already mounted read-only is not unmounted again.
+- **Removal fails after a restore.** The record is rewritten as `expirationPending`, so DiskEncrypter stops honouring it, and the helper retries only the removal.
+- **Updates wait for the exception.** The app asks the helper before registering it again. A helper that answers with an exception is left alone until it ends; one that doesn't answer may be registered again, because it can't restore anything and the saved record survives for the next helper. A replaced helper keeps running and serving the app while it owns an exception, and exits only once it owns none. **Reset Helper** follows the same rule.
+- **Limits.** The in-memory record does not survive a helper crash or reboot; DiskEncrypter's enforcement is the backstop, because the saved record is not `active`. No helper-side lock stops a second app copy from starting an exception while the helper is being replaced; one app per Mac, administrators only.
+
 ## Future SimpleMDM reporting
 
 The local protected audit log is canonical. A later reporting adapter can expose a sanitized current-state or last-event value to a SimpleMDM custom attribute. API credentials must not be embedded in the user-facing app, and sending the operator note must be separately configurable because it can contain private information.

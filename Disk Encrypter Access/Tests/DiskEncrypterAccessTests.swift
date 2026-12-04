@@ -178,6 +178,87 @@ final class DiskEncrypterAccessTests: XCTestCase {
         XCTAssertEqual(service.reregisterCount, 1)
     }
 
+    // MARK: - 0.2.0: never replace a helper that owns an exception
+
+    private func sampleException() -> ActiveException {
+        let start = Date()
+        return ActiveException(
+            requestID: UUID(), volumeUUID: "11111111-2222-3333-4444-555555555555",
+            bsdName: "disk8s1", volumeName: "Example Media", fileSystem: "ExFAT",
+            note: "Export approved deliverables", requestedBy: "example-admin", requestingUID: 501,
+            startedAt: start, expiresAt: start.addingTimeInterval(900),
+            expiresAtEpoch: Int64(start.addingTimeInterval(900).timeIntervalSince1970),
+            status: .active, retryCount: 0, lastRetryAt: nil, lastError: nil,
+            cameraMediaStructureDetected: false
+        )
+    }
+
+    @MainActor
+    func testNewBuildLeavesAHelperThatOwnsAnExceptionAlone() async throws {
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = sampleException()
+        let defaults = freshDefaults()
+        defaults.set("1", forKey: AccessModel.registeredBuildKey)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: defaults)
+        try XCTSkipIf(model.appBuild == nil, "test host has no build number")
+        await model.refreshVolumes()
+        XCTAssertEqual(service.reregisterCount, 0)
+        XCTAssertEqual(model.helperUpdateMessage, AccessModel.helperBusyMessage)
+        XCTAssertNotNil(model.activeException)
+        XCTAssertEqual(defaults.string(forKey: AccessModel.registeredBuildKey), "1", "update still owed")
+    }
+
+    @MainActor
+    func testNewBuildReregistersAHelperThatDoesNotAnswer() async throws {
+        let service = FakeService(failuresBeforeSuccess: 1)
+        service.activeException = sampleException()       // unknown to the app: no answer
+        let defaults = freshDefaults()
+        defaults.set("1", forKey: AccessModel.registeredBuildKey)
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: defaults)
+        try XCTSkipIf(model.appBuild == nil, "test host has no build number")
+        await model.refreshVolumes()
+        XCTAssertEqual(service.reregisterCount, 1)
+    }
+
+    @MainActor
+    func testResetHelperIsRefusedWhenTheHelperAnswersWithAnException() async {
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = sampleException()
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.resetHelper()
+        XCTAssertEqual(service.reregisterCount, 0)
+        XCTAssertNotNil(model.errorMessage)
+        XCTAssertNotNil(model.activeException)
+    }
+
+    @MainActor
+    func testResetHelperProceedsWhenTheHelperDoesNotAnswer() async {
+        let service = FakeService(failuresBeforeSuccess: 1)
+        service.activeException = sampleException()
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.resetHelper()
+        XCTAssertEqual(service.reregisterCount, 1)
+    }
+
+    @MainActor
+    func testExceptionIsKeptAndMarkedUnconfirmedWhenStatusChanges() async {
+        let service = FakeService(failuresBeforeSuccess: 0)
+        service.activeException = sampleException()
+        let model = AccessModel(discovery: noDisks, service: service, currentUserIsAdmin: true, defaults: freshDefaults())
+        await model.refreshHelperState()
+        XCTAssertNotNil(model.activeException)
+        XCTAssertFalse(model.activeExceptionUnconfirmed)
+
+        service.setStatus(.requiresApproval)
+        await model.refreshHelperState()
+        XCTAssertNotNil(model.activeException, "never cleared while a disk may be writable")
+        XCTAssertTrue(model.activeExceptionUnconfirmed)
+
+        service.setStatus(.ready)
+        await model.refreshHelperState()
+        XCTAssertFalse(model.activeExceptionUnconfirmed)
+    }
+
     @MainActor
     func testUpdateThatUnregisteredTheHelperRegistersItAgain() async throws {
         let service = FakeService(failuresBeforeSuccess: 0, status: .notInstalled)
@@ -509,6 +590,14 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
     private(set) var reregisterCount = 0
     private(set) var registerCount = 0
     private var currentStatus: HelperStatus
+    private var storedException: ActiveException?
+
+    /// The exception the fake helper reports (0.2.0 recovery tests).
+    var activeException: ActiveException? {
+        get { lock.withLock { storedException } }
+        set { lock.withLock { storedException = newValue } }
+    }
+    func setStatus(_ status: HelperStatus) { lock.withLock { currentStatus = status } }
 
     init(failuresBeforeSuccess: Int, failure: PrivilegedServiceError = .connectionLost, delay: UInt64 = 0, status: HelperStatus = .ready) {
         currentStatus = status
@@ -536,7 +625,7 @@ private final class FakeService: PrivilegedExceptionServicing, @unchecked Sendab
             return true
         }
         if fail { throw failure }
-        return HelperSnapshot(activeException: nil, auditLogPath: "/Library/Logs/DiskEncrypter/exceptions.jsonl")
+        return HelperSnapshot(activeException: activeException, auditLogPath: "/Library/Logs/DiskEncrypter/exceptions.jsonl")
     }
     func auditHistory(limit: Int) async throws -> [ExceptionAuditEvent] { [] }
     func begin(_ request: ExceptionRequest) async throws -> HelperSnapshot { try await snapshot() }
