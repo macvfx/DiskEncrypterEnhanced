@@ -13,6 +13,7 @@
 		15396785292CC42C61D02BCA /* ExternalVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC671AF0C83935F281B64F34 /* ExternalVolume.swift */; };
 		299514A90AA13177AFEBC6AF /* ExternalVolume.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC671AF0C83935F281B64F34 /* ExternalVolume.swift */; };
 		2ACCE885B7B109C8D725BAC5 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F843704D89CF542C9B41D952 /* ContentView.swift */; };
+		311ECE8CDE15030934F66DD3 /* VolumeChangeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E646200C181A0D575B37AA8 /* VolumeChangeMonitor.swift */; };
 		39EA9976DB60EFE5138C7D77 /* ProtectedExceptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7E84977ABE9259A0388A1B /* ProtectedExceptionStore.swift */; };
 		3B424C51CF9813DB21B7A911 /* DiskMutationController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1ECF25139F14A2C62003C3CC /* DiskMutationController.swift */; };
 		3CE19911FCFCA9A4618108E1 /* DiskutilVolumeDiscovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB27DF4BBE68D4F68DCD4DB9 /* DiskutilVolumeDiscovery.swift */; };
@@ -26,7 +27,6 @@
 		6AB5D4992A307C7198F153F4 /* ProtectedExceptionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D7E84977ABE9259A0388A1B /* ProtectedExceptionStore.swift */; };
 		6F5B4BE5DE0621A73A9B49C9 /* ExceptionModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81C8C02EE6DC0D8CCD7D46B7 /* ExceptionModels.swift */; };
 		79C17C673C7B9452B52E9841 /* SupportViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0C06175A8BDEE3DEAF346A1 /* SupportViews.swift */; };
-		B1C2D3E4F5A60718293A4B5D /* VolumeChangeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B5C /* VolumeChangeMonitor.swift */; };
 		7C937EC9F119290D91E0D613 /* HelperListener.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD238642DE161EFB07BD8AD5 /* HelperListener.swift */; };
 		84D4580AE3B0DDFA8A9F72A2 /* ExceptionManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BC8E5790AE148CC2C0BC8BF0 /* ExceptionManager.swift */; };
 		91C530AE6C3918F0D6F0C154 /* HelperXPCProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89DA205DA1F5964603AD1CB6 /* HelperXPCProtocol.swift */; };
@@ -92,6 +92,7 @@
 		1452D63F5FB4FD9AB31DA1F7 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
 		1ECF25139F14A2C62003C3CC /* DiskMutationController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiskMutationController.swift; sourceTree = "<group>"; };
 		373C5C7C3A380FFDD3628CB6 /* Disk Encrypter Access HelperTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "Disk Encrypter Access HelperTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		3E646200C181A0D575B37AA8 /* VolumeChangeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeChangeMonitor.swift; sourceTree = "<group>"; };
 		3FD50934286BF5FBC60171F2 /* AccessModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessModel.swift; sourceTree = "<group>"; };
 		4D7E84977ABE9259A0388A1B /* ProtectedExceptionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProtectedExceptionStore.swift; sourceTree = "<group>"; };
 		56427BB12557F828F4ADF8CA /* Disk Encrypter Access.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Disk Encrypter Access.app"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -109,7 +110,6 @@
 		BC671AF0C83935F281B64F34 /* ExternalVolume.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalVolume.swift; sourceTree = "<group>"; };
 		BC8E5790AE148CC2C0BC8BF0 /* ExceptionManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExceptionManager.swift; sourceTree = "<group>"; };
 		C0C06175A8BDEE3DEAF346A1 /* SupportViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SupportViews.swift; sourceTree = "<group>"; };
-		A1B2C3D4E5F60718293A4B5C /* VolumeChangeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeChangeMonitor.swift; sourceTree = "<group>"; };
 		D1FC5C413AD6D5CB3D35FFEE /* Disk Encrypter Access Helper */ = {isa = PBXFileReference; includeInIndex = 0; path = "Disk Encrypter Access Helper"; sourceTree = BUILT_PRODUCTS_DIR; };
 		D510A4FC2A081C5C15D8F065 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		E18E624E0A085FC0AF62D290 /* PrivilegedExceptionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PrivilegedExceptionService.swift; sourceTree = "<group>"; };
@@ -203,7 +203,7 @@
 				F843704D89CF542C9B41D952 /* ContentView.swift */,
 				B76A40EFC3C64C883F3B76BF /* DiskEncrypterAccessApp.swift */,
 				C0C06175A8BDEE3DEAF346A1 /* SupportViews.swift */,
-				A1B2C3D4E5F60718293A4B5C /* VolumeChangeMonitor.swift */,
+				3E646200C181A0D575B37AA8 /* VolumeChangeMonitor.swift */,
 			);
 			path = App;
 			sourceTree = "<group>";
@@ -384,7 +384,7 @@
 				9684DAFB3F9AD4F4D653EE9E /* PrivilegedExceptionService.swift in Sources */,
 				3E76052D1B255514244832D7 /* ProtectedExceptionStore.swift in Sources */,
 				79C17C673C7B9452B52E9841 /* SupportViews.swift in Sources */,
-				B1C2D3E4F5A60718293A4B5D /* VolumeChangeMonitor.swift in Sources */,
+				311ECE8CDE15030934F66DD3 /* VolumeChangeMonitor.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -481,13 +481,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_HARDENED_RUNTIME = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macvfx.DiskEncrypterAccess.Helper;
 				PRODUCT_NAME = com.macvfx.DiskEncrypterAccess.Helper;
 				SDKROOT = macosx;
@@ -500,7 +500,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -511,7 +511,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macvfx.DiskEncrypterAccess;
 				PRODUCT_NAME = "Disk Encrypter Access";
 				SDKROOT = macosx;
@@ -618,13 +618,13 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_HARDENED_RUNTIME = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macvfx.DiskEncrypterAccess.Helper;
 				PRODUCT_NAME = com.macvfx.DiskEncrypterAccess.Helper;
 				SDKROOT = macosx;
@@ -671,7 +671,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 17;
+				CURRENT_PROJECT_VERSION = 18;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -682,7 +682,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.2.1;
+				MARKETING_VERSION = 0.2.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.macvfx.DiskEncrypterAccess;
 				PRODUCT_NAME = "Disk Encrypter Access";
 				SDKROOT = macosx;
