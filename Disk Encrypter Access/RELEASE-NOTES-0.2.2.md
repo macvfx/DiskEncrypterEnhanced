@@ -1,6 +1,6 @@
 # Disk Encrypter Access 0.2.2 (build 18)
 
-Test build, not yet released. The volume list now updates by itself instead of only on Refresh.
+This release makes the volume list update by itself instead of only on Refresh.
 
 ## Fixes
 
@@ -14,6 +14,7 @@ Test build, not yet released. The volume list now updates by itself instead of o
 
 ## Notes
 
-- Manual checks are in `Docs/TESTING.md` section 14.
+- Manual checks are in `Docs/TESTING.md` section 14. Tested on a Mac: the list updated by itself when an exception ended, when a card was ejected and when it was inserted again.
+- Updating from 0.2.0 or 0.2.1: open the app once after installing; the helper restarts with the new build.
 - The helper is unchanged from 0.2.1 apart from its version number. Opening the new build registers it again, as with every new build.
 - Use with DiskEncrypter 2.4.13 or later. macOS 14 or later.
