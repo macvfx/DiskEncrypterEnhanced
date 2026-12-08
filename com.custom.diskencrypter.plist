@@ -75,10 +75,10 @@
 	<string>Mount as read-only</string>
 
 	<key>passwordRegex</key>
-	<string>^[^\s]{4,}$</string>
+	<string>^.{8,}$</string>
 
 	<key>passwordRegexErrorMessage</key>
-	<string>The provided password does not meet the requirements, please use at leasts 4 characters</string>
+	<string>The password must be at least 8 characters.</string>
 
 	<!-- HINT SETTINGS -->
 	<key>subTitleHint</key>
