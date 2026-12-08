@@ -230,6 +230,8 @@ Starting the daemon runs the script immediately (`RunAtLoad`) against every moun
 
 ### Temporarily write to an unencrypted disk
 
+Prefer [Disk Encrypter Access](Disk%20Encrypter%20Access/README.md), which grants a time-limited exception for one disk and restores protection afterwards. Stopping the daemon stops enforcement for every disk until it is restarted.
+
 Use this procedure only for a deliberate, short-lived exception. Stopping the daemon does **not** change a disk that DiskEncrypter has already mounted read-only; the volume must be unmounted and mounted again after the daemon is confirmed stopped.
 
 First, identify the volume and its parent physical disk. Replace the fictional identifiers below with the values shown by `diskutil list external physical`:
