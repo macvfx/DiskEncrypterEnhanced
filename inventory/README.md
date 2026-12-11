@@ -1,6 +1,6 @@
 # DiskEncrypter managed Mac inventory kit
 
-Read-only checks for SimpleMDM custom attributes. Pinned to enforcement **2.4.13**; current optional Access app **0.2.2, build 18** (reported from installed metadata, not pinned).
+Read-only checks for SimpleMDM custom attributes. Pinned to enforcement **2.4.13**; current optional Access app **0.2.3, build 19** (reported from installed metadata, not pinned).
 
 **Each release:** update the pinned values in `check-installed-script-version.sh`, `check-script-integrity.sh` and `check-installation-health.sh` (script SHA-256, LaunchDaemon SHA-256 and version), and the expected values below. `tests/test-enforcement-state.sh` fails until the pins match the repository's script and LaunchDaemon. `check-enforcement-status.sh` has nothing pinned and needs no update.
 
@@ -14,7 +14,7 @@ These standalone Bash scripts read local installation evidence and print one lin
 | [Package version](scripts/check-package-version.sh) | `de_package_version` | `2.4.13` | Installed package receipt, which may outlive the payload. |
 | [Installed script version](scripts/check-installed-script-version.sh) | `de_script_version` | `2.4.13` | Exact approved no-erase script; other banners are explicitly unverified. |
 | [Script integrity](scripts/check-script-integrity.sh) | `de_script_integrity` | `verified-2.4.13-no-erase` | SHA-256 match to the approved script bytes. |
-| [Access app version](scripts/check-access-app-version.sh) | `de_access_version` | `0.2.2+18` | Version/build of the app in `/Applications`, not a running helper attestation. |
+| [Access app version](scripts/check-access-app-version.sh) | `de_access_version` | `0.2.3+19` | Version/build of the app in `/Applications`, not a running helper attestation. |
 | [Installation health](scripts/check-installation-health.sh) | `de_installation_health` | Starts with `status=READY;` | Combined package, payload, launchd and configuration observations with timestamp. |
 
 The first four scripts are independent: paste and run each separately. The health script is also standalone. Use the package and script checks together; neither app inventory nor a package receipt proves the enforcement payload is present and correct.
