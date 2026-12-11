@@ -228,6 +228,99 @@ final class ExceptionManagerTests: XCTestCase {
         XCTAssertEqual(recent.map(\.action), [.granted, .revoked])
     }
 
+    // MARK: - SEC-E1-01 audit log does not follow links
+
+    private func auditFixture(_ name: String) throws -> (root: URL, paths: ExceptionStoragePaths) {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let paths = ExceptionStoragePaths(
+            stateURL: root.appendingPathComponent("state/active-exception.plist"),
+            auditURL: root.appendingPathComponent("logs/exceptions.jsonl")
+        )
+        return (root, paths)
+    }
+
+    private func exampleAuditEvent() -> ExceptionAuditEvent {
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        return ExceptionAuditEvent(
+            eventID: UUID(),
+            requestID: UUID(),
+            timestamp: base,
+            action: .requested,
+            volumeUUID: "11111111-2222-3333-4444-555555555555",
+            volumeName: "Example Media",
+            bsdName: "disk8s1",
+            fileSystem: "ExFAT",
+            durationMinutes: 15,
+            expiresAt: base.addingTimeInterval(900),
+            cameraMediaStructureDetected: false,
+            requestedBy: "example-admin",
+            requestingUID: 501,
+            note: "Export approved deliverables",
+            detail: "Example audit detail."
+        )
+    }
+
+    func testAuditLogRefusesSymlinkedFile() throws {
+        let (root, paths) = try auditFixture("AuditSymlinkFile")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("unrelated.txt")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.createDirectory(
+            at: paths.auditURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: paths.auditURL, withDestinationURL: target)
+
+        let audit = ProtectedAuditLog(paths: paths)
+        XCTAssertThrowsError(try audit.append(exampleAuditEvent()))
+        XCTAssertThrowsError(try audit.readRecent(limit: 10))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "keep")
+    }
+
+    func testAuditLogRefusesHardLinkedFile() throws {
+        let (root, paths) = try auditFixture("AuditHardLink")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("unrelated.txt")
+        try Data("keep".utf8).write(to: target)
+        try FileManager.default.createDirectory(
+            at: paths.auditURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.linkItem(at: target, to: paths.auditURL)
+
+        XCTAssertThrowsError(try ProtectedAuditLog(paths: paths).append(exampleAuditEvent()))
+        XCTAssertEqual(try String(contentsOf: target, encoding: .utf8), "keep")
+    }
+
+    func testAuditLogRefusesSymlinkedDirectory() throws {
+        let (root, paths) = try auditFixture("AuditSymlinkDirectory")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: elsewhere.path)
+        try FileManager.default.createSymbolicLink(
+            at: paths.auditURL.deletingLastPathComponent(), withDestinationURL: elsewhere)
+
+        XCTAssertThrowsError(try ProtectedAuditLog(paths: paths).append(exampleAuditEvent()))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: elsewhere.appendingPathComponent(paths.auditURL.lastPathComponent).path))
+        let mode = try FileManager.default.attributesOfItem(atPath: elsewhere.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(mode?.intValue, 0o755)
+    }
+
+    func testAuditLogCreatesProtectedFileAndAppends() throws {
+        let (root, paths) = try auditFixture("AuditCreate")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audit = ProtectedAuditLog(paths: paths)
+        XCTAssertEqual(try audit.readRecent(limit: 10), [])
+        try audit.append(exampleAuditEvent())
+        try audit.append(exampleAuditEvent())
+        XCTAssertEqual(try audit.readRecent(limit: 10).count, 2)
+        let fileMode = try FileManager.default.attributesOfItem(atPath: paths.auditURL.path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(fileMode?.intValue, 0o600)
+        let folderMode = try FileManager.default.attributesOfItem(
+            atPath: paths.auditURL.deletingLastPathComponent().path)[.posixPermissions] as? NSNumber
+        XCTAssertEqual(folderMode?.intValue, 0o750)
+    }
+
     // MARK: - 0.2.0 recovery ownership
 
     private struct Harness {

@@ -106,48 +106,25 @@ struct ProtectedAuditLog: AuditAppending {
     }
 
     func append(_ event: ExceptionAuditEvent) throws {
-        let directory = paths.auditURL.deletingLastPathComponent()
-        try FileManager.default.createDirectory(
-            at: directory,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o750]
-        )
-        try FileManager.default.setAttributes(
-            protectedAttributes(permissions: 0o750),
-            ofItemAtPath: directory.path
-        )
-
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.sortedKeys]
         var line = try encoder.encode(event)
         line.append(0x0A)
 
-        if !FileManager.default.fileExists(atPath: paths.auditURL.path) {
-            guard FileManager.default.createFile(
-                atPath: paths.auditURL.path,
-                contents: nil,
-                attributes: [.posixPermissions: 0o600]
-            ) else {
-                throw AuditLogError.couldNotCreate
-            }
-        }
-
-        let handle = try FileHandle(forWritingTo: paths.auditURL)
+        let handle = try openLog(flags: O_WRONLY | O_APPEND | O_CREAT)
         defer { try? handle.close() }
-        try handle.seekToEnd()
         try handle.write(contentsOf: line)
-        try FileManager.default.setAttributes(
-            protectedAttributes(permissions: 0o600),
-            ofItemAtPath: paths.auditURL.path
-        )
     }
 
     func readRecent(limit: Int) throws -> [ExceptionAuditEvent] {
         let boundedLimit = min(max(limit, 1), 1_000)
-        guard FileManager.default.fileExists(atPath: paths.auditURL.path) else { return [] }
-
-        let handle = try FileHandle(forReadingFrom: paths.auditURL)
+        let handle: FileHandle
+        do {
+            handle = try openLog(flags: O_RDONLY)
+        } catch AuditLogError.notFound {
+            return []
+        }
         defer { try? handle.close() }
         let size = try handle.seekToEnd()
         let start = size > Self.maximumHistoryReadBytes
@@ -167,18 +144,102 @@ struct ProtectedAuditLog: AuditAppending {
             .compactMap { try? decoder.decode(ExceptionAuditEvent.self, from: Data($0)) }
     }
 
-    private func protectedAttributes(permissions: NSNumber) -> [FileAttributeKey: Any] {
-        var attributes: [FileAttributeKey: Any] = [.posixPermissions: permissions]
-        if geteuid() == 0 {
-            attributes[.ownerAccountID] = 0
-            attributes[.groupOwnerAccountID] = 0
+    // MARK: - Opening without following links (SEC-E1-01)
+
+    /// The log's folder sits in /Library/Logs, which administrators can write
+    /// to without a password. Paths there are never trusted: the folder and
+    /// the file are opened without following a link, checked through their
+    /// descriptors, and permissions are set on the descriptors, so a link or
+    /// hard link planted there cannot point the root helper at another file.
+    private func openLog(flags: Int32) throws -> FileHandle {
+        let creating = flags & O_CREAT != 0
+        let directory = try openDirectory(create: creating)
+        defer { close(directory) }
+
+        let name = paths.auditURL.lastPathComponent
+        let descriptor = openat(directory, name, flags | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            if errno == ENOENT && !creating { throw AuditLogError.notFound }
+            if errno == ELOOP { throw AuditLogError.unsafeLocation(paths.auditURL.path) }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        return attributes
+        do {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFREG,
+                  info.st_nlink == 1,
+                  !Self.requireRoot || info.st_uid == 0
+            else { throw AuditLogError.unsafeLocation(paths.auditURL.path) }
+            if creating {
+                try Self.protect(descriptor, permissions: 0o600)
+            }
+        } catch {
+            close(descriptor)
+            throw error
+        }
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    /// Opens the log folder, creating it when asked. It must be a real
+    /// folder, not a link, and owned by root when the helper runs as root.
+    /// A folder someone else made first is refused rather than taken over.
+    private func openDirectory(create: Bool) throws -> Int32 {
+        let url = paths.auditURL.deletingLastPathComponent()
+        if create {
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            if mkdir(url.path, 0o750) != 0 && errno != EEXIST {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        }
+        let descriptor = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            if errno == ENOENT && !create { throw AuditLogError.notFound }
+            if errno == ELOOP || errno == ENOTDIR { throw AuditLogError.unsafeLocation(url.path) }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        do {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR,
+                  !Self.requireRoot || info.st_uid == 0
+            else { throw AuditLogError.unsafeLocation(url.path) }
+            if create {
+                try Self.protect(descriptor, permissions: 0o750)
+            }
+        } catch {
+            close(descriptor)
+            throw error
+        }
+        return descriptor
+    }
+
+    private static var requireRoot: Bool { geteuid() == 0 }
+
+    private static func protect(_ descriptor: Int32, permissions: mode_t) throws {
+        if requireRoot, fchown(descriptor, 0, 0) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        if fchmod(descriptor, permissions) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 }
 
 enum AuditLogError: LocalizedError {
-    case couldNotCreate
+    case notFound
+    case unsafeLocation(String)
 
-    var errorDescription: String? { "Could not create the protected exception audit log." }
+    var errorDescription: String? {
+        switch self {
+        case .notFound: "The protected exception audit log does not exist yet."
+        case .unsafeLocation(let path): "The exception audit log at \(path) is a link, has extra links, or is not owned by root, so it was not used. An administrator should remove it; the helper creates it again."
+        }
+    }
 }
