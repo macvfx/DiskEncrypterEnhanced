@@ -228,7 +228,7 @@ final class ExceptionManagerTests: XCTestCase {
         XCTAssertEqual(recent.map(\.action), [.granted, .revoked])
     }
 
-    // MARK: - SEC-E1-01 audit log does not follow links
+    // MARK: - Audit log does not follow links
 
     private func auditFixture(_ name: String) throws -> (root: URL, paths: ExceptionStoragePaths) {
         let root = FileManager.default.temporaryDirectory

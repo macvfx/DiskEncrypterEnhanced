@@ -144,13 +144,15 @@ struct ProtectedAuditLog: AuditAppending {
             .compactMap { try? decoder.decode(ExceptionAuditEvent.self, from: Data($0)) }
     }
 
-    // MARK: - Opening without following links (SEC-E1-01)
+    // MARK: - Opening without following links
 
-    /// The log's folder sits in /Library/Logs, which administrators can write
-    /// to without a password. Paths there are never trusted: the folder and
-    /// the file are opened without following a link, checked through their
-    /// descriptors, and permissions are set on the descriptors, so a link or
-    /// hard link planted there cannot point the root helper at another file.
+    /// The helper writes this log as root, so it never trusts the path: the
+    /// folder and the file are opened without following a link, checked through
+    /// their descriptors (real folder and single-link regular file, both owned
+    /// by root), and permissions are set on the descriptors. A link, hard link
+    /// or folder left there by anyone else cannot point the root helper at
+    /// another file. /Library/Logs is root-only on current macOS; this is
+    /// defence in depth.
     private func openLog(flags: Int32) throws -> FileHandle {
         let creating = flags & O_CREAT != 0
         let directory = try openDirectory(create: creating)
