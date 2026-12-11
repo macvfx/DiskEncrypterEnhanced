@@ -66,7 +66,7 @@ DiskEncrypter and Disk Encrypter Access share the protected exception-state cont
 | Component | Release tags | Current release | Purpose |
 |---|---|---|---|
 | DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, `2.4.13`, … | [`2.4.13`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.13) | Installs the enforcement script and LaunchDaemon. |
-| Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | [`access-v0.2.2`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/access-v0.2.2) | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
+| Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | [`access-v0.2.3`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/access-v0.2.3) | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
 
 Install DiskEncrypter before using the Access app. The Access app does not replace or globally unload the enforcement daemon.
 
