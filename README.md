@@ -49,7 +49,8 @@ DiskEncrypterEnhanced/
 ├── inventory/                             # Read-only SimpleMDM checks (start with check-enforcement-status.sh)
 ├── docs/                                  # Design notes (native migration options)
 ├── uninstall_launchdaemon.sh              # Removes the daemon, script and receipt
-├── RELEASE-NOTES-2.4.12.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.13.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.12.md                # Previous release notes
 ├── RELEASE-NOTES-2.4.11.md                # Security release notes (fixes since 2.4.6)
 ├── CHANGELOG.md                           # Earlier versions and per-build history
 └── Disk Encrypter Access/                 # Optional exception app and helper
@@ -114,13 +115,13 @@ tail -f /var/log/diskencrypter_error.log
 
 ## Key Features
 
-### Safer Handling of Unencrypted Volumes ###
-- in v.2.4.2 and above there is no erase option (NO_ERASE version of the script)
-- instructions for erasing after backups only
+### Safer Handling of Unencrypted Volumes
+- The current enforcement script has no erase option.
+- Back up files before manually erasing a disk in Disk Utility.
   
 ### Automatic Encryption Enforcement
-- Automatically detects unencrypted external drives and mounts as read-only **(v.2.3)**
-- Prompts users to encrypt, eject or keep mounted as read-only **(Encrypt and erase option only in v.2.3)**
+- Automatically detects eligible unencrypted external drives and attempts to mount them read-only
+- Prompts users to encrypt supported volumes, eject, or keep mounted as read-only
 - Supports APFS, HFS+, ExFAT/FAT/NTFS volumes
 
 ### Smart Volume Handling (v2.2)
@@ -129,7 +130,7 @@ tail -f /var/log/diskencrypter_error.log
 - **Prevents duplicate prompts** - when new volumes appear, previously handled volumes are automatically skipped
 
 ### User Options
-1. **Encrypt** - Convert and encrypt the volume with user-provided password (**Note:** in v2.3 exFAT, FAT and NTFS volumes will be erased. Make sure your data is backed up if you choose this option)
+1. **Encrypt** - Encrypt APFS or convert eligible HFS+ volumes and encrypt with a user-provided password. ExFAT, FAT and NTFS volumes offer read-only or eject options instead.
 2. **Keep Read-Only** - Keep the volume in read-only mode (all un-encrypted volumes are automatically re-mounted as read-only)
 3. **Eject** - Unmount and eject the volume
 
@@ -162,7 +163,7 @@ Edit `/Library/Managed Preferences/com.custom.diskencrypter.plist` to customize:
 
 <!-- Password requirements -->
 <key>passwordRegex</key>
-<string>^[^\s]{4,}$</string>
+<string>^.{8,}$</string>
 ```
 
 ## Command Line Usage
@@ -228,6 +229,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.custom.diskencrypter.
 Starting the daemon runs the script immediately (`RunAtLoad`) against every mounted volume — eject any drive you don't want it to act on first.
 
 ### Temporarily write to an unencrypted disk
+
+Prefer [Disk Encrypter Access](Disk%20Encrypter%20Access/README.md), which grants a time-limited exception for one disk and restores protection afterwards. Stopping the daemon stops enforcement for every disk until it is restarted.
 
 Use this procedure only for a deliberate, short-lived exception. Stopping the daemon does **not** change a disk that DiskEncrypter has already mounted read-only; the volume must be unmounted and mounted again after the daemon is confirmed stopped.
 
@@ -305,7 +308,7 @@ sudo /Library/Application\ Support/Custom/DiskEncrypter_Enhanced.sh --dry-run --
 | Settings | `/Library/Managed Preferences/com.custom.diskencrypter.plist` |
 | Main Log | `/var/log/diskencrypter.log` |
 | Error Log | `/var/log/diskencrypter_error.log` |
-| Log Archives | `/var/log/diskencrypter_archives/` |
+| Uninstall log archives | `~/diskencrypter_logs_<timestamp>/` (home directory of the uninstall execution context) |
 
 ## Requirements
 

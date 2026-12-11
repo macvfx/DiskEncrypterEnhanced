@@ -80,7 +80,7 @@ sudo launchctl list | grep diskencrypter
 Expected main label:
 
 - Package installation: `com.custom.diskencrypter`
-- Script installation: `com.custom.diskencrypter.volumewatcher`
+- Legacy script installation: `com.custom.diskencrypter.volumewatcher` (not a supported acceptance baseline; upgrade with the current package before testing).
 
 Verify that the installed script understands protected UUID exceptions:
 
@@ -89,7 +89,7 @@ sudo grep -n "active-exception.plist" \
   "/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh"
 ```
 
-Do not continue if the main daemon is absent or the installed script does not contain the exception-state check.
+Do not continue if the current supported enforcement package is absent, the main daemon is not loaded, or the installed script does not contain the exception-state check.
 
 ## 3. Administrator detection
 

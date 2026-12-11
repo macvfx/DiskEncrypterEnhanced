@@ -104,7 +104,7 @@ Newest first. The current release is 2.4.13 (`RELEASE-NOTES-2.4.13.md`); the sec
 
 ## Version history summary
 
-### v2.4.11 - December 2, 2026 (test build)
+### v2.4.11 - December 2, 2026 (released)
 - **FIXED:** One "Encryption started" notice instead of three countdown windows; real progress window for HFS+ conversion.
 - **FIXED:** Disk no longer made read-only mid-encryption; failed encryption leaves it read-only, not writable.
 
