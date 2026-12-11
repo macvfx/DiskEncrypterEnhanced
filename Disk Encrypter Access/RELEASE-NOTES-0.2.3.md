@@ -15,6 +15,10 @@ Test build, not published. This build hardens how the helper writes its exceptio
 ## Notes
 
 - Four new helper tests cover a linked file, a hard-linked file, a linked folder and normal creation. Built on a Mac: 48 tests pass.
-- Still to check on a test Mac, as root: with no `/Library/Logs/DiskEncrypter`, create it as an administrator with a link inside named `exceptions.jsonl`, request an exception and confirm it is refused and the link's target is untouched. Then remove the folder and confirm a normal exception works and the folder is root:wheel 0750.
+- Tested on a Mac with the notarized build, 10 December 2026:
+  - folder owned by root, no link inside: exception allowed, folder set to root:wheel 0750 (expected);
+  - folder owned by an administrator account: exception refused;
+  - root-owned folder with `exceptions.jsonl` a link to another file: exception refused, the other file unchanged.
+- On the test Mac `/Library/Logs` is root:wheel 0755, so planting a link there already needs root. This build is defence in depth there.
 - Updating from 0.2.x: open the app once after installing; the helper restarts with the new build.
 - Use with DiskEncrypter 2.4.13 or later. macOS 14 or later.
