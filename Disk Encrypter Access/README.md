@@ -16,7 +16,7 @@ Disk Encrypter Access is a small SwiftUI macOS administrator tool for granting o
 - Reconciles persisted state after helper restart, app exit, sleep/wake, or reboot.
 - Includes standard macOS About and Help windows describing current controls, safety behavior, history, and troubleshooting.
 
-The existing DiskEncrypter scripts consult the protected state and skip enforcement only when the mounted volume UUID matches an unexpired `activating` or `active` exception.
+The existing DiskEncrypter scripts consult the protected state and skip enforcement only when the mounted volume UUID matches an unexpired `activating` or `active` exception that expires no more than 61 minutes from now (the longest exception plus a minute).
 
 ## Releases
 

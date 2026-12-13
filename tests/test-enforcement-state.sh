@@ -19,7 +19,8 @@ for fn in prepare_state_dir valid_tracking_entry tracking_file_is_trusted \
           acquire_lock_dir release_lock with_pending_lock valid_pending_entry \
           pending_file_is_trusted _pending_add pending_add _pending_pop pending_pop pending_count \
           fill_name mark_encrypting clear_encrypting is_being_encrypted \
-          recover_after_failed_operation volume_after_failed_conversion; do
+          recover_after_failed_operation volume_after_failed_conversion \
+          exception_window_is_open; do
     eval "$(extract "$fn")"
 done
 
@@ -33,6 +34,8 @@ volume_tracking_key() {
     esac
 }
 
+# shellcheck disable=SC2034  # read by exception_window_is_open
+EXCEPTION_MAX_REMAINING_SECONDS=3660
 STATE_DIR="$work/state"
 PROCESSED_VOLUMES_FILE="$STATE_DIR/processed-volumes.txt"
 # shellcheck disable=SC2034  # read by the extracted functions
@@ -345,6 +348,20 @@ check "/dev/ disk identifier queues" "$(result pending_add NonEncryptable /dev/d
 check "queued entry uses the plain identifier" "$(pending_pop)" "NonEncryptable|disk6|disk6s1||no|SD_Card"
 check "HFS+ with /dev/ identifier queues" "$(result pending_add HFS /dev/disk7 disk7s2 no Old)" "yes"
 pending_pop >/dev/null
+
+# 20. An exception record is honoured only for a window the app can grant:
+#     at most 60 minutes plus a minute of margin, and never once expired.
+check "active, 59 minutes left, honoured" "$(result exception_window_is_open active $((now + 3540)) "$now")" "yes"
+check "activating, 5 minutes left, honoured" "$(result exception_window_is_open activating $((now + 300)) "$now")" "yes"
+check "61 minutes left, honoured (margin)" "$(result exception_window_is_open active $((now + 3660)) "$now")" "yes"
+check "just over the cap ignored" "$(result exception_window_is_open active $((now + 3661)) "$now")" "no"
+check "2 hours left ignored" "$(result exception_window_is_open active $((now + 7200)) "$now")" "no"
+check "a year left ignored" "$(result exception_window_is_open active $((now + 31536000)) "$now")" "no"
+check "expired ignored" "$(result exception_window_is_open active "$now" "$now")" "no"
+check "expirationPending ignored" "$(result exception_window_is_open expirationPending $((now + 300)) "$now")" "no"
+check "non-numeric expiry ignored" "$(result exception_window_is_open active "1e9" "$now")" "no"
+check "expression in expiry not evaluated" "$(result exception_window_is_open active "now+1" "$now")" "no"
+check "leading zeros read as decimal" "$(result exception_window_is_open active "0$((now + 300))" "$now")" "yes"
 
 echo "$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

@@ -577,6 +577,28 @@ log_operation() {
 }
 
 EXCEPTION_STATE_FILE="/var/db/DiskEncrypter/active-exception.plist"
+# Disk Encrypter Access grants at most 60 minutes. A record that expires
+# further ahead than that, plus a minute for clock steps, is not honoured.
+EXCEPTION_MAX_REMAINING_SECONDS=3660
+
+# Status and expiry of an exception record allow writing now:
+# activating or active, expiry in the future and no more than
+# EXCEPTION_MAX_REMAINING_SECONDS away. Arguments: status, expiresAtEpoch, now.
+exception_window_is_open() {
+    local status=$1 expiresAt=$2 now=$3
+    [[ "$status" == "activating" ]] || [[ "$status" == "active" ]] || return 1
+    [[ "$expiresAt" =~ ^[0-9]{1,12}$ ]] || return 1
+    [[ "$now" =~ ^[0-9]{1,12}$ ]] || return 1
+    # 10# reads leading zeros as decimal, not octal
+    expiresAt=$((10#$expiresAt))
+    now=$((10#$now))
+    [[ $now -lt $expiresAt ]] || return 1
+    if [[ $((expiresAt - now)) -gt $EXCEPTION_MAX_REMAINING_SECONDS ]]; then
+        log_warn "Ignoring Disk Encrypter Access exception: it expires more than $EXCEPTION_MAX_REMAINING_SECONDS seconds from now"
+        return 1
+    fi
+    return 0
+}
 
 # A valid exception is root-owned, time-limited, and matched by stable Volume UUID.
 # BSD identifiers such as disk4s1 are deliberately not trusted as identity.
@@ -600,9 +622,7 @@ is_volume_write_exception_active() {
     now=$(date +%s)
 
     [[ -n "$volumeUUID" ]] && [[ -n "$exceptionUUID" ]] || return 1
-    [[ "$expiresAt" =~ ^[0-9]+$ ]] || return 1
-    [[ "$status" == "activating" ]] || [[ "$status" == "active" ]] || return 1
-    [[ "$now" -lt "$expiresAt" ]] || return 1
+    exception_window_is_open "$status" "$expiresAt" "$now" || return 1
 
     volumeUUID=$(echo "$volumeUUID" | tr '[:lower:]' '[:upper:]')
     exceptionUUID=$(echo "$exceptionUUID" | tr '[:lower:]' '[:upper:]')
