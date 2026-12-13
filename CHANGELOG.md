@@ -2,6 +2,12 @@
 
 Newest first. The current release is 2.4.13 (`RELEASE-NOTES-2.4.13.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
 
+## 2.4.14 (test build, not published)
+- **FIXED:** An exception record from Disk Encrypter Access kept a disk writable until its expiry, however far ahead that was (security review finding SEC-E1-03). Cause: `is_volume_write_exception_active` checked only that the expiry was in the future. Access grants at most 60 minutes, so the script now honours an `activating` or `active` record only while it expires no more than 61 minutes from now (the extra minute allows for clock steps). A record further out is ignored, logged as a warning, and the disk is made read-only on the next run.
+- **CHANGED:** The expiry and the current time are read as plain decimal numbers (`10#`, at most 12 digits), so a value with leading zeros is not read as octal and anything else is ignored.
+- **CHANGED:** If the Mac's clock is set back by more than about a minute during an exception, the script now ends the exception early. This fails safe; the helper's own expiry is unchanged.
+- **CHANGED:** The inventory checks in `inventory/` are pinned to the 2.4.14 script. The LaunchDaemon is unchanged.
+
 ## 2.4.13 (released 3 December 2026)
 - **FIXED:** When encryption or conversion failed, the notice said the disk was "read-only again" without checking. Cause: the failure branches ignored `mountReadOnly`'s result and showed a fixed message, so a disk that stayed writable, or was taken offline, was described as read-only. The notice now adds the measured result: read-only again, taken offline, or "Read-only protection could not be confirmed. Stop writing to it and eject it." The last case is logged as an error and recorded for the inventory checks.
 - **CHANGED:** The default `encryptionFailedMessage` and `conversionFailedMessage` now say only what failed; the script adds the result line. A custom message that still says "read-only again" is used only when that is true; otherwise the default is shown and a warning is logged.

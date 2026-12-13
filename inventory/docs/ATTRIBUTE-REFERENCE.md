@@ -8,7 +8,7 @@ Each script is standalone and emits one newline-terminated value. All are read-o
 
 | Output | Meaning |
 | --- | --- |
-| `2.4.13 loaded` | Current version installed and its job loaded. |
+| `2.4.14 loaded` | Current version installed and its job loaded. |
 | `<version> not-loaded` | Installed but the job is not loaded: not enforcing. |
 | `<version> loaded-legacy` | Only the old manual install's job (`com.custom.diskencrypter.volumewatcher`) is loaded. Upgrade with the package. |
 | `receipt-<version>-no-script` | A package receipt exists but the script is missing. |
@@ -22,10 +22,10 @@ The version is read from the script's own banner, so it reports and does not pro
 | Attribute | Output | Interpretation |
 | --- | --- | --- |
 | `de_package_version` | Numeric version / `missing` / `unknown` | Package receipt only; a failed receipt query is represented as missing. Check job status before treating it as absent. |
-| `de_script_version` | `2.4.13` | Exact SHA-256 match to the approved no-erase script. |
+| `de_script_version` | `2.4.14` | Exact SHA-256 match to the approved no-erase script. |
 | `de_script_version` | `unverified-<version>` | Extracted runtime banner from different bytes. Historical banners can be inaccurate. |
 | `de_script_version` | `missing` / `unreadable` / `unrecognized` / `symlink-review` | Expected version cannot be certified. |
-| `de_script_integrity` | `verified-2.4.13-no-erase` | Exact approved script bytes. |
+| `de_script_integrity` | `verified-2.4.14-no-erase` | Exact approved script bytes. |
 | `de_script_integrity` | `unrecognized-<sha256>` | Readable different bytes; no judgment about maliciousness or historical version. |
 | `de_script_integrity` | `missing` / `unreadable` / `unknown` / `symlink-review` | No approved integrity assertion. |
 | `de_access_version` | `<version>+<build>` | Installed app metadata, such as `0.1.0+8`. |
@@ -34,10 +34,10 @@ The version is read from the script's own banner, so it reports and does not pro
 Only one enforcement script hash is approved by this kit:
 
 ```text
-630fa7b0620ecd6aaf3a302e08ea29483c9066528f05695c0118d422ae048006
+746ed342c1b052d1e9059de2856c75b0786d11028261e73ed1ad687d84fedbe0
 ```
 
-This was matched against the 2.4.13 package payload (2.4.6 baseline: `21ef4f1b6b60f733bb301b5e5a9602c1c16c6275ba7c6c98fdf391a937105b70`). It is not the erase-capable script and is not a package checksum. Future versions require an independently reviewed baseline update; they will intentionally fail the current target check. Do not blindly downgrade a legitimate newer release.
+This was matched against the 2.4.14 package payload (2.4.6 baseline: `21ef4f1b6b60f733bb301b5e5a9602c1c16c6275ba7c6c98fdf391a937105b70`). It is not the erase-capable script and is not a package checksum. Future versions require an independently reviewed baseline update; they will intentionally fail the current target check. Do not blindly downgrade a legitimate newer release.
 
 The expected installed paths are `/Library/Application Support/Custom/DiskEncrypter_Enhanced.sh` and `/Applications/Disk Encrypter Access.app`. Alternate/manual installations require a separately reviewed checker adjustment. The Access checker does not search user Applications folders or mounted DMGs, inspect signatures, or identify the running helper's loaded version.
 
@@ -50,7 +50,7 @@ The combined health checker preserves the earlier survey's format and is a conve
 | `status` | `READY` if all target installation checks pass, otherwise `REVIEW`. |
 | `script` | Runtime version banner. Use the separate version/integrity checks for certification; this field alone is unverified. |
 | `receipt` | Package receipt version or `none`. |
-| `hash` | `verified-2.4.13-no-erase`, `unrecognized`, `missing` or `unreadable`. |
+| `hash` | `verified-2.4.14-no-erase`, `unrecognized`, `missing` or `unreadable`. |
 | `daemon` | `loaded`, `loaded-other-program`, `unloaded` or `unknown` for the current package label. |
 | `enabled` | Persistent disabled override observation: `yes`, `no` or `unknown`. An absent override defaults to yes; the approved plist has no Disabled key. |
 | `config` | Exact approved package plist hash match, custom contents or missing. |

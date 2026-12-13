@@ -105,6 +105,12 @@
 #                     - The LaunchDaemon starts on mounts (StartOnMount) instead
 #                       of watching /Volumes: launchd watches are recursive, so
 #                       any write on any mounted volume re-ran it every 10 s
+# v2.4.14 - 12/13/2026 - A Disk Encrypter Access exception was honoured until
+#                       its expiry, however far ahead. Now honoured only if it
+#                       expires within 61 minutes (the 60-minute maximum plus
+#                       a minute); a record further out is ignored and logged
+#                     - Expiry and current time are read as plain decimal
+#                       numbers
 
 ## Managed Preferences
 settingsPlist="/Library/Managed Preferences/com.custom.diskencrypter.plist"
@@ -1849,7 +1855,7 @@ main() {
 
     log_info "========================================="
     log_info "DiskEncrypter Script Starting"
-    log_info "Version: 2.4.13 (Hardened enforcement)"
+    log_info "Version: 2.4.14 (Hardened enforcement)"
     log_info "========================================="
     log_info "DRY RUN MODE: $DRY_RUN (source: $dryRunSource)"
     log_info "LOG LEVEL: $LOG_LEVEL (source: $logLevelSource)"
