@@ -1,8 +1,8 @@
 # Changelog
 
-Newest first. The current release is 2.4.13 (`RELEASE-NOTES-2.4.13.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
+Newest first. The current release is 2.4.14 (`RELEASE-NOTES-2.4.14.md`); the security fixes arrived in 2.4.11 (`RELEASE-NOTES-2.4.11.md`). Versions before 2.4.11 are superseded and have security issues: don't deploy them.
 
-## 2.4.14 (test build, not published)
+## 2.4.14 (released 13 December 2026)
 - **FIXED:** An exception record from Disk Encrypter Access kept a disk writable until its expiry, however far ahead that was (security review finding SEC-E1-03). Cause: `is_volume_write_exception_active` checked only that the expiry was in the future. Access grants at most 60 minutes, so the script now honours an `activating` or `active` record only while it expires no more than 61 minutes from now (the extra minute allows for clock steps). A record further out is ignored, logged as a warning, and the disk is made read-only on the next run.
 - **CHANGED:** The expiry and the current time are read as plain decimal numbers (`10#`, at most 12 digits), so a value with leading zeros is not read as octal and anything else is ignored.
 - **CHANGED:** If the Mac's clock is set back by more than about a minute during an exception, the script now ends the exception early. This fails safe; the helper's own expiry is unchanged.

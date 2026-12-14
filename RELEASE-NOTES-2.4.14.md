@@ -1,7 +1,5 @@
 # DiskEncrypter Enhanced 2.4.14
 
-**Test build, not published.**
-
 This release limits how long the enforcement script honours a Disk Encrypter Access exception. It includes all fixes of 2.4.11 to 2.4.13; upgrade with the installer package.
 
 ## Fixes
@@ -19,4 +17,10 @@ This release limits how long the enforcement script honours a Disk Encrypter Acc
 - The inventory checks in `inventory/` are updated for 2.4.14 (new script hash). Macs still on 2.4.13 report `unrecognized` for script integrity until upgraded.
 - A normal 60-minute exception keeps its disk writable until it ends, as before.
 
+- Tested on a Mac: installed over 2.4.13, and a timed Disk Encrypter Access exception kept its disk writable until it ended.
+
 Package receipt `com.custom.diskencrypter` version `2.4.14`. macOS 15 or later.
+
+SHA-256 for `DiskEncrypter_Enhanced_v2.4.14.pkg`:
+
+`745aa6f2f7d0eba7b1eb2f48c69c3630cff01aff9f2bb8a29a9c58115b4bd6ed`

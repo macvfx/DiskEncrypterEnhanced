@@ -4,7 +4,7 @@
 
 ## Purpose and capability boundary
 
-Identify Macs with the approved 2.4.13 no-erase enforcement payload and distinguish version drift from daemon/configuration problems. Keep the optional Access app in a separate assignment and acceptance track. Fleet counts are unknown until devices return results.
+Identify Macs with the approved 2.4.14 no-erase enforcement payload and distinguish version drift from daemon/configuration problems. Keep the optional Access app in a separate assignment and acceptance track. Fleet counts are unknown until devices return results.
 
 A launchd job can be loaded while its process is idle or exited: DiskEncrypter runs when a file system is mounted, at load, every 5 minutes, and when the exception file changes (from 2.4.13; 2.4.11 and 2.4.12 ran when `/Volumes` changed and every 15 minutes); dialogs run in a separate background process. Do not require a continuously present PID. The supplied health check observes registration and configuration; it does not inspect all runtime failures or prove disk protection.
 
@@ -40,7 +40,7 @@ flowchart TD
 3. Run against the intended Mac fleet. Retain the target device count and job completion timestamp. Define a freshness window appropriate to operations, for example 24 hours; this is a proposed policy, not a script-enforced rule.
 4. Export a private inventory with device identifier, management group, job response time, package version, script version, integrity, installation health and optional app version. Do not put device identifiers into public reports.
 5. Count distinct devices, not job responses. Classify fresh ready, fresh review, failed collection, offline/pending and stale/no result. Count a device once even if it belongs to multiple groups. Report fleet readiness against the full intended fleet, with unknowns visible.
-6. Obtain the [2.4.13 installer](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.13). Verify the package digest, installer signature, notarization and Gatekeeper acceptance before importing it. Package SHA-256: `09d47d24521a88dab85ec7f8dd60af3c10c3cb75fde8b7a31d7436a7596ef9fd`. This digest is for the package, not the script.
+6. Obtain the [2.4.14 installer](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.14). Verify the package digest, installer signature, notarization and Gatekeeper acceptance before importing it. Package SHA-256: `745aa6f2f7d0eba7b1eb2f48c69c3630cff01aff9f2bb8a29a9c58115b4bd6ed`. This digest is for the package, not the script.
 7. Inspect the imported app metadata: receipt `com.custom.diskencrypter`, version `2.4.13`, correct intended installation type and target groups. Use **Managed Installs** when installation is mandatory; use **Managed Updates** to update existing installations. Do not use Default Installs when an ongoing required installation policy is intended. [SimpleMDM assignments](https://simplemdm.pdq.com/hc/en-us/articles/32770221283483-Groups-Managing-App-Assignments).
 8. Pilot each installation type present in the fleet: older package, script-only/legacy daemon, disabled daemon and clean installation. Keep valuable unencrypted media disconnected during pilot mutation. Do not deploy the Access app as a side effect of the enforcement upgrade.
 9. Resolve the holds below. Expand deployment in groups only after the pilot succeeds. Record deferred and failed installations separately.

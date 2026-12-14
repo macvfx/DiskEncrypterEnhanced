@@ -1,8 +1,15 @@
 # DiskEncryption 2.0 "Enhanced"
 
-- **Version:** 2.4.13
-- **Date:** December 3, 2026
+- **Version:** 2.4.14
+- **Date:** December 13, 2026
 - **Compatibility:** macOS 15+ (Sequoia) and macOS 26+
+
+## What's New in 2.4.14
+
+- A Disk Encrypter Access exception is honoured only if it expires within 61 minutes (the 60-minute maximum plus a minute). A record that expires further ahead is ignored and logged, and the disk is made read-only on the next run.
+- Only the script changed; the LaunchDaemon is the same as in 2.4.13.
+
+Full notes: `RELEASE-NOTES-2.4.14.md`.
 
 ## What's New in 2.4.13
 
@@ -49,7 +56,8 @@ DiskEncrypterEnhanced/
 ├── inventory/                             # Read-only SimpleMDM checks (start with check-enforcement-status.sh)
 ├── docs/                                  # Design notes (native migration options)
 ├── uninstall_launchdaemon.sh              # Removes the daemon, script and receipt
-├── RELEASE-NOTES-2.4.13.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.14.md                # Notes for the current release
+├── RELEASE-NOTES-2.4.13.md
 ├── RELEASE-NOTES-2.4.12.md                # Previous release notes
 ├── RELEASE-NOTES-2.4.11.md                # Security release notes (fixes since 2.4.6)
 ├── CHANGELOG.md                           # Earlier versions and per-build history
@@ -66,7 +74,7 @@ DiskEncrypter and Disk Encrypter Access share the protected exception-state cont
 
 | Component | Release tags | Current release | Purpose |
 |---|---|---|---|
-| DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, `2.4.13`, … | [`2.4.13`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.13) | Installs the enforcement script and LaunchDaemon. |
+| DiskEncrypter installer | `2.4.6`, `2.4.11`, `2.4.12`, `2.4.13`, `2.4.14`, … | [`2.4.14`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/2.4.14) | Installs the enforcement script and LaunchDaemon. |
 | Disk Encrypter Access | `access-v0.1.0`, `access-v0.1.1`, … | [`access-v0.2.3`](https://github.com/macvfx/DiskEncrypterEnhanced/releases/tag/access-v0.2.3) | Optional signed macOS app for one audited, time-limited, UUID-specific write exception. |
 
 Install DiskEncrypter before using the Access app. The Access app does not replace or globally unload the enforcement daemon.
@@ -90,7 +98,7 @@ Deploy settings as a configuration profile for the preference domain `com.custom
 Check the package's SHA-256 against the release notes, then install it with your MDM (Munki, SimpleMDM) or locally:
 
 ```bash
-sudo installer -pkg DiskEncrypter_Enhanced_v2.4.13.pkg -target /
+sudo installer -pkg DiskEncrypter_Enhanced_v2.4.14.pkg -target /
 ```
 
 The package installs the script and LaunchDaemon, removes an old manual install's job, clears a disabled override, starts the daemon and confirms it is running the installed script. It defers while a Disk Encrypter Access exception is active.
